@@ -118,6 +118,8 @@ end
 function SecureHandlerWrapScript(frame, script, header, pre)
 	frame.snippet = assert(loadstring("local self, button, down = ...\n" .. pre))
 end
+function PlayerInCombat() return W.combat end
+function GetItemSpell(id) return id == 202 and "Drink" or nil end
 function hooksecurefunc() end
 UISpecialFrames = {}
 SlashCmdList = {}
@@ -286,8 +288,13 @@ local function Login(saved, char)
 	Advance(0.3)
 end
 local function Combat(on)
-	W.combat = on
-	Fire(on and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED")
+	if on then
+		Fire("PLAYER_REGEN_DISABLED")      -- the game locks down only after this event
+		W.combat = true
+	else
+		W.combat = false
+		Fire("PLAYER_REGEN_ENABLED")
+	end
 end
 local function Wear(cur)             -- the worn shield loses durability
 	W.worn[17].cur = cur
@@ -378,7 +385,7 @@ Wear(3)
 Advance(0.3)
 eq(W.worn[17].cur, 100, "worn out outside a fight: the freshest shield is put on")
 eq(W.bags[0].items[1].cur, 3, "the old shield lies where the new one was")
-ok(Chat("shield changed"), "the change is announced")
+ok(Chat("shield swapped"), "the change is announced")
 eq(W.cursor, nil, "nothing left on the cursor")
 NoErrors("no error during the swap")
 
@@ -634,7 +641,14 @@ eq(W.worn[17].cur, 60, "next fight took it to 40: now the 60 goes on")
 eq(A.AlertText(), nil, "60 lasts a fight of 60: no warning")
 Combat(true); Wear(20); Combat(false); Advance(1)
 eq(W.worn[17].cur, 40, "then the 40")
-eq(A.AlertText(), "SHIELDS LOW - REPAIR", "no shield left that lasts such a fight: repair")
+eq(A.AlertText(), nil, "the shields together still last such a fight: no warning")
+Combat(true); Wear(5); Combat(false); Advance(1)
+eq(W.worn[17].cur, 38, "and the 38")
+Combat(true); Wear(3); Combat(false); Advance(1)
+eq(A.AlertText(), "SHIELDS LOW - REPAIR", "all shields together no longer last a fight like the last ones: repair")
+local soundsThen = W.sounds
+Combat(true); Combat(false); Advance(1)
+eq(W.sounds, soundsThen, "that warning comes back after every fight, its sound does not")
 NoErrors("no error between fights")
 Reset(); Shields()
 Login({ freshBetween = false, betweenPct = 90 })
@@ -695,7 +709,8 @@ Login({ stage = true })
 A = AoEFarm
 eq(A.Launch().bag * 1000 + A.Launch().slot, 1006, "the launch slot is the last free bag slot")
 eq(AoEFarmAuto.attr.macrotext, "/use [combat] 1 6", "the ability button points at it")
-eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 1 6\n/use [combat] 0 1", "the swap key: launch slot first, then its list")
+eq(AoEFarmSwapButton.attr.aoelaunch, "/use [combat] 1 6", "the swap key points at it as well")
+eq(AoEFarmSwapButton.attr.aoemt1, nil, "and has no list of its own then: no press may use a slot a shield has left")
 PressAbility()
 eq(#W.used, 0, "outside a fight an ability press touches nothing")
 Combat(true)
@@ -716,7 +731,7 @@ eq(W.bags[1].items[5] and W.bags[1].items[5].cur, 3, "to a free slot the swap ke
 PressAbility(); PressAbility()
 eq(W.worn[17].cur, 100, "more presses do not bring the old shield back")
 Advance(1)
-ok(Chat("shield changed"), "the change is announced")
+ok(Chat("shield swapped"), "the change is announced")
 ok(not (A.AlertText() or ""):find("SWAP"), "the swap warning is gone")
 Wear(2); Advance(1.5)
 eq(W.bags[1].items[6] and W.bags[1].items[6].id, 101, "worn out again: the next shield is laid ready")
@@ -737,7 +752,7 @@ Reset(); Shields(); W.blockEquip = true
 Login({ stage = true, combatBlocked = "x" })
 A = AoEFarm
 Combat(true); Wear(1); Advance(1.5)
-eq(A.AlertText(), "SWAP SHIELD - PICK A KEY: /AOE", "no key and no macro: the warning says what to do")
+eq(A.AlertText(), "SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS", "no key and no macro, in a fight: the warning says what works now")
 Combat(false); Advance(0.5)
 Reset(); Shields(); W.blockEquip = true
 Login({ stage = true, combatBlocked = "x" })
@@ -751,12 +766,12 @@ eq(#W.macros, 1, "making it again changes the same macro")
 A.MakeSwapMacro()
 eq(W.macros[2] and W.macros[2].body, "#showtooltip 17\n/click AoEFarmSwapButton LeftButton 1", "the swap button macro")
 Combat(true); Wear(1); Advance(1.5)
-eq(A.AlertText(), "SWAP SHIELD - YOUR MACRO", "with an ability macro and no key the warning points at it")
+eq(A.AlertText(), "SWAP SHIELD - PRESS YOUR MACRO", "with an ability macro and no key the warning points at it")
 A.MakeAbilityMacro("Holy Shield")
 eq(#W.macros, 2, "no macros are made in a fight")
 Combat(false); Advance(0.5)
 
--- laying ready is refused as well: the swap key still has its list
+-- laying ready is refused as well: from the next fight on the swap key has its list
 Reset(); Shields(); W.blockEquip = true; W.moveDoesNothing = true; W.key = "F5"
 Login({ stage = true })
 Combat(true); Wear(1); Advance(6)
@@ -766,7 +781,16 @@ local movesTried = W.pickups
 Advance(5)
 eq(W.pickups, movesTried, "and not tried again")
 PressKey()
-eq(W.worn[17].cur, 100, "the swap key puts on the first shield of its list")
+eq(W.worn[17].cur, 1, "in this one fight the swap key has nothing to press with")
+eq(#W.used, 0, "and uses nothing")
+eq(AoEFarm.AlertText(), "SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS", "so the warning points at the bags")
+Combat(false); Advance(2)
+eq(W.worn[17].cur, 100, "after the fight the fresh shield goes on by itself")
+eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 2", "and the swap key gets its list")
+Combat(true); Wear(1); Advance(1.5)
+eq(AoEFarm.AlertText(), "SWAP SHIELD - F5", "next fight the warning names the key again")
+PressKey()
+eq(W.worn[17].id, 101, "and the key puts on the first shield of its list")
 Combat(false); Advance(0.5)
 SlashCmdList.AOEFARM("retry")
 eq(AoEFarmDB.stageBlocked, nil, "/aoe retry forgets the refusals")
@@ -929,6 +953,160 @@ eq(select(2, A.GoldText()), "/h", "and /h in the corner")
 W.money = W.money + 100000; Fire("PLAYER_MONEY"); Advance(0.3)
 eq(select(1, A.GoldText()), "20g", "from a gold per hour: gold, with its unit")
 NoErrors("no error in move mode")
+
+
+-- ---- from the review of 2026-12-10 ----------------------------------------------------------
+-- the swap key pressed outside a fight uses nothing of its list up
+Reset()
+W.worn[17] = { id = 100, cur = 100, max = 100 }
+Put(0, 1, 100, 1, { cur = 100, max = 100, bound = true })
+W.key = "F5"
+Login({ combatBlocked = "x" })
+PressKey(); PressKey()
+Advance(5)
+Combat(true); Wear(1); Advance(1)
+PressKey()
+eq(W.worn[17].cur, 100, "presses before the fight do not use up the swap key's list")
+Combat(false); Advance(1)
+
+-- bags that change just before the pull: the buttons are written once more as the fight starts
+Reset(); Shields(); W.key = "F5"
+Put(0, 3, 202, 5)
+Login({ combatBlocked = "x" })
+W.bags[0].items[1], W.bags[0].items[3] = W.bags[0].items[3], W.bags[0].items[1]
+Fire("BAG_UPDATE", 0); Fire("BAG_UPDATE_DELAYED")
+Advance(0.05)
+Combat(true); Wear(1); Advance(1)
+PressKey()
+eq(#W.used, 0, "a pull right after moving things in the bags: the key does not drink the potion")
+eq(W.worn[17].cur, 100, "it puts the shield on from where it lies now")
+Combat(false); Advance(1)
+
+-- full bags in a fight: the worn-out shield changes places with cloth, loot is never used
+Reset(); Shields(); W.blockEquip = true; W.key = "F5"
+for s = 3, 8 do Put(0, s, 200, 20) end
+Put(1, 1, 200, 20); Put(1, 2, 200, 20); Put(1, 4, 200, 20)        -- free: 1/5 and 1/6
+Login({ stage = true, combatBlocked = "x" })
+A = AoEFarm
+Combat(true); Wear(1); Advance(1.5)
+eq(W.bags[1].items[6] and W.bags[1].items[6].cur, 100, "the fresh shield lies ready")
+Put(0, 1, 202, 5); Put(1, 5, 202, 5); Fire("BAG_UPDATE", 0); Fire("BAG_UPDATE", 1); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
+PressAbility(); Advance(1)
+eq(W.worn[17].cur, 100, "bags full: the ability press still puts it on")
+eq(W.bags[1].items[6] and W.bags[1].items[6].id, 200, "and the worn-out shield changed places with cloth")
+PressAbility(); PressAbility(); Advance(1)
+eq(W.worn[17].cur, 100, "so more presses do not bring the worn-out shield back")
+PressKey()
+ok(table.concat(W.used, ","):find("202") == nil, "and no press drinks a potion")
+Combat(false); Advance(1)
+NoErrors("no error with full bags")
+
+-- loot in the slot a staged shield has left is not touched by the swap key
+Reset(); Shields(); W.blockEquip = true; W.key = "F5"
+Login({ stage = true, combatBlocked = "x" })
+Combat(true); Wear(1); Advance(1.5)
+Put(0, 1, 202, 5); Fire("BAG_UPDATE", 0); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
+PressKey()
+eq(W.worn[17].cur, 100, "the swap key puts the ready shield on")
+eq(#W.used, 0, "and leaves the loot that landed where the shield came from alone")
+Combat(false); Advance(1)
+
+-- switched off in a fight: the launch slot is still kept clear until the fight ends
+Reset(); Shields(); W.blockEquip = true; W.key = "F5"
+Login({ stage = true, combatBlocked = "x" })
+Combat(true); Advance(1)
+SlashCmdList.AOEFARM("off"); Advance(0.5)
+Put(1, 6, 202, 5); Fire("BAG_UPDATE", 1); Fire("BAG_UPDATE_DELAYED"); Advance(1)
+PressAbility()
+eq(#W.used, 0, "switched off in a fight: an ability press still uses no loot")
+Combat(false); Advance(1); SlashCmdList.AOEFARM("on"); Advance(0.5)
+
+-- changing to a less fresh shield of the same kind is no wear
+Reset()
+W.worn[17] = { id = 100, cur = 100, max = 100 }
+Put(0, 1, 100, 1, { cur = 80, max = 100, bound = true })
+Put(0, 2, 100, 1, { cur = 60, max = 100, bound = true })
+W.key = "F5"
+Login({ combatBlocked = "x" })
+Combat(true); Advance(1)
+PressKey(); Advance(1); PressKey(); Advance(1)
+Combat(false); Advance(1)
+eq(AoEFarm.PullWear(), 0, "shields of the same kind changing places count as no wear")
+
+-- "swap now" in a fight that cannot act does not swap later unasked
+Reset(); Shields(); W.key = "F5"
+Login({ combatBlocked = "x", autoSwap = false })
+Combat(true); Advance(1)
+SlashCmdList.AOEFARM("swap")
+Combat(false); Advance(2)
+eq(W.worn[17].cur, 50, "automatic swap off: a refused /aoe swap in a fight is not made up for afterwards")
+
+-- without the automatic swap the earlier change between fights only shows the line
+Reset(); Shields(); W.key = "F5"
+Login({ autoSwap = false, freshBetween = true, betweenPct = 60 })
+Advance(2)
+eq(W.worn[17].cur, 50, "automatic swap off: nothing is changed between fights")
+eq(AoEFarm.AlertText(), "SWAP SHIELD - F5", "but the line comes at the between-fights percentage")
+PressKey(); Advance(1)
+eq(W.worn[17].cur, 100, "and the key does it")
+
+-- ability macros with names that are the same after 16 characters
+Reset(); Shields()
+Login()
+AoEFarm.MakeAbilityMacro("Blessing of Might")
+AoEFarm.MakeAbilityMacro("Blessing of Wisdom")
+AoEFarm.MakeAbilityMacro("Blessing of Might")
+eq(#W.macros, 2, "two abilities whose macro names would collide get a macro each")
+ok(W.macros[1].body:find("Might") and W.macros[2].body:find("Wisdom"), "each casting its own ability")
+Advance(9)
+ok(not Chat("no swap key yet"), "with an ability macro there is no hint about a swap key")
+
+-- the addon off and move mode: handles show, the reset preview is not live
+Reset(); Shields()
+Login({ x = 1123, y = 129 })
+A = AoEFarm
+eq(AoEFarm.AlertBox.point[4], 0, "tiles dragged to the screen edge: the warning line stays in the middle")
+eq(AoEFarm.AlertBox.point[5], -43, "at its own height")
+ok(Chat("type /aoe"), "the first login says how to open the window")
+ok(not Chat("no swap key yet"), "the hint about the swap key waits a moment")
+Advance(9)
+ok(Chat("no swap key yet"), "then it comes, while no key is picked")
+SlashCmdList.AOEFARM("off"); Advance(0.5)
+SlashCmdList.AOEFARM("move"); Advance(1)
+ok(AoEFarmFrame.shown, "move mode while the addon is off: the tiles show with their handle and Done")
+A.ResetButton.scripts.OnClick(A.ResetButton, "LeftButton")
+eq(W.resets, 0, "the reset button in move mode is a preview: a click resets nothing")
+SlashCmdList.AOEFARM("move"); SlashCmdList.AOEFARM("on"); Advance(0.5)
+eq(A.S.fresh, 2, "fresh spares: the one at 2 of 100 is not counted")
+
+-- a new session: the old one is summed up, the next fight starts the new one
+Combat(true); Combat(false); Advance(600)
+W.money = W.money + 5000; Fire("PLAYER_MONEY"); Advance(0.3)
+SlashCmdList.AOEFARM("new")
+ok(Chat("session ended"), "/aoe new says what the session brought")
+eq(AoEFarmCharDB.session, nil, "and ends it")
+Advance(600)
+eq(A.GoldText(), "-", "no clock runs until the next fight")
+Combat(true); Combat(false); Advance(1)
+ok(AoEFarmCharDB.session and AoEFarmCharDB.session.coin == 0, "which starts the new session")
+
+-- in a fight "not attacking" outranks the standing "bags full"
+Reset(); Shields()
+for s = 3, 8 do Put(0, s, 200, 20) end
+for s = 1, 6 do if s ~= 3 then Put(1, s, 200, 20) end end
+Login()
+eq(AoEFarm.AlertText(), "BAGS FULL", "bags full")
+Combat(true); Advance(5)
+eq(AoEFarm.AlertText(), "NOT ATTACKING", "in a fight without attacking, not attacking is what shows")
+Combat(false); Advance(1)
+
+-- the shield swap page
+SlashCmdList.AOEFARM(""); AoEFarmWindow.ShowPage("swap"); Advance(1)
+ok(AoEFarmWindow.height and AoEFarmWindow.height > 300 and AoEFarmWindow.height < 600, "the shield swap page has its own height")
+AoEFarmWindow.ShowPage("settings"); Advance(1)
+ok(AoEFarmWindow.height < 620, "and the settings page fits a small screen (" .. tostring(AoEFarmWindow.height) .. ")")
+SlashCmdList.AOEFARM("")
+NoErrors("no error on the new pages")
 
 eq(table.concat(strays, " "), "", "no global name written while running")
 print(("%d passed, %d failed"):format(passed, failed))
