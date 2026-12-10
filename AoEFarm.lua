@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.4"
+local VERSION = "1.2.5"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -723,6 +723,25 @@ end
 
 -- A press of the swap key or of a macro in a fight that put no shield on: noted with the
 -- reason (AoEFarmDB.diag.key / .auto), and for the swap key said once in a while.
+-- What a press runs. "/use" names the bag slot exactly; where the game does nothing with it in
+-- a fight (seen on WoW Forever 1.60.1), "/equip" is next: it takes the slot's item by its
+-- link, so among identical shields the game picks one. db.keyWay is the one in use;
+-- db.keyRefused says that none of them put a shield on.
+swap.WAYS = { "/use [combat] %d %d", "/equip [combat] %d %d" }
+function swap.Line(bag, slot)
+	return format(swap.WAYS[db.keyWay or 1] or swap.WAYS[1], bag, slot)
+end
+function swap.NextWay(quiet)        -- the way in use put nothing on
+	local way = db.keyWay or 1
+	if way < #swap.WAYS then
+		db.keyWay = way + 1
+		if not quiet then Print("the game did nothing with that key press. From the next fight on the swap key tries another way.") end
+	elseif not db.keyRefused then
+		db.keyRefused = true
+		if not quiet then Print("the game puts no shield on for a key press in a fight, whatever the way. In a fight only a right-click on the shield in your bags is left.") end
+	end
+	swap.dirty = true                   -- the buttons are written anew after the fight
+end
 function swap.Mark() return tostring(S.worn.id) .. ":" .. tostring(S.worn.cur) end
 function swap.Refused(text)         -- what the game said within a second of such a press
 	local p = swap.press
@@ -741,6 +760,7 @@ function swap.PressFailed()
 	local n = Note(p.who)
 	if p.from ~= swap.Mark() then       -- another shield is on after all
 		n.ok = (n.ok or 0) + 1
+		swap.wayFails, db.keyRefused = 0, nil
 		return swap.Log(p, "ok")
 	end
 	n.failed = (n.failed or 0) + 1
@@ -761,6 +781,14 @@ function swap.PressFailed()
 	else
 		n.why = "not put on: " .. p.line .. " (item " .. tostring(info.itemID) .. ")"
 		say = "the swap key was pressed, but the game did not put the shield on."
+		-- twice without a success in between, and not while stunned or the like: this way does not work here
+		if not HandsTied() then
+			swap.wayFails = (swap.wayFails or 0) + 1
+			if swap.wayFails >= 2 then
+				swap.wayFails = 0
+				swap.NextWay()
+			end
+		end
 	end
 	if p.err and p.line and p.line ~= "" then say = say .. " The game said: " .. p.err end
 	swap.Log(p, n.why)
@@ -928,6 +956,7 @@ local function OnShieldChanged()    -- the off-hand item changed
 		if GetTime() - swap.press.at < 3 then
 			local n = Note(swap.press.who)
 			n.ok = (n.ok or 0) + 1
+			swap.wayFails, db.keyRefused = 0, nil
 			swap.press.line = swap.press.line or "(at once)"
 			swap.Log(swap.press, "ok")
 		end
@@ -952,7 +981,7 @@ local function Announce()
 	Print(format("shield swapped: %s %d/%d - %d fresh in the bags.", w.link or "?", w.cur, w.max or 0, S.fresh or 0))
 end
 
--- The secure buttons. Both run "/use [combat] <bag> <slot>", which the game allows in a fight
+-- The secure buttons. Both run "/use [combat] <bag> <slot>" (or "/equip", see swap.WAYS), which the game allows in a fight
 -- and which does nothing outside one (there a "use" could sell a shield to a merchant). What
 -- they point at cannot be changed in a fight, so it is written before it.
 --   AoEFarmSwapButton: the swap key. The launch slot, then the next shield of its list; a
@@ -1082,7 +1111,7 @@ UpdateKeyList = function()
 		local f = S.freeSlots[#S.freeSlots]
 		launch = { bag = f.bag, slot = f.slot }
 	end
-	local launchLine = launch and format("/use [combat] %d %d", launch.bag, launch.slot) or nil
+	local launchLine = launch and swap.Line(launch.bag, launch.slot) or nil
 	autoButton:SetAttribute("macrotext", "")
 	autoButton:SetAttribute("aoelaunch", launchLine)
 	keyButton:SetAttribute("aoelaunch", launchLine)
@@ -1093,7 +1122,7 @@ UpdateKeyList = function()
 		for _, sp in ipairs(S.spares) do
 			if n < MAX_KEY_SWAPS and (not IsLow(sp) or (n == 0 and sp.cur > w.cur)) then
 				n = n + 1
-				keyButton:SetAttribute("aoemt" .. n, format("/use [combat] %d %d", sp.bag, sp.slot))
+				keyButton:SetAttribute("aoemt" .. n, swap.Line(sp.bag, sp.slot))
 			end
 		end
 	end
@@ -1172,7 +1201,18 @@ end
 -- What the game refused in a fight is found out again by itself when the game has been
 -- patched (at login, before the buttons are written). Quietly: the player was told once.
 function swap.Retest(was, now)
+	-- the records of 1.2.3 and 1.2.4 already show "/use" doing nothing in a fight: go on from there
+	local k = db.diag and db.diag.key
+	if not db.keyWay and k and type(k.log) == "table" then
+		for _, line in ipairs(k.log) do
+			if tostring(line):find("/use [combat]", 1, true) and tostring(line):find("-> not put on", 1, true) then
+				db.keyWay = 2
+				break
+			end
+		end
+	end
 	if not (was and now and was ~= now) then return end
+	db.keyWay, db.keyRefused = nil, nil
 	if db.combatBlocked then
 		db.combatBlocked, swap.quiet = nil, true
 		Diag().combatSwap = nil
@@ -3199,7 +3239,10 @@ function events.PLAYER_REGEN_ENABLED()
 	inCombat = false
 	swap.tries = 0
 	FightOver()
-	if keyListDirty then UpdateKeyList() end
+	if keyListDirty or swap.dirty then
+		swap.dirty = nil
+		UpdateKeyList()
+	end
 	ScanSoon()
 end
 

@@ -37,7 +37,7 @@ local function Reset()
 		bags = { [0] = { size = 8, items = {} }, [1] = { size = 6, items = {} } },
 		worn = { [16] = { id = 300, cur = 90, max = 90 }, [17] = { id = 100, cur = 50, max = 100 } },
 		cursor = nil, timers = {}, chat = {}, cached = {},
-		brokenCounts = true, wornUnknown = false, blockUse = false,
+		brokenCounts = true, wornUnknown = false, blockUse = false, blockEquipLine = false,
 		blockPickup = false, blockEquip = false, equipDoesNothing = false, moveDoesNothing = false, uncached = {},
 		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
 		inside = false, resets = 0, grouped = false, leader = false,
@@ -342,9 +342,12 @@ local function Wear(cur)             -- the worn shield loses durability
 end
 local function RunMacro(text)        -- "/use [combat] <bag> <slot>" lines, as the game runs them
 	for line in (text or ""):gmatch("[^\n]+") do
-		local bag, slot = line:match("^/use %[combat%] (%d+) (%d+)$")
-		assert(bag, "a line that could act outside a fight: " .. line)
-		if W.combat then
+		local how, bag, slot = line:match("^/(%a+) %[combat%] (%d+) (%d+)$")
+		assert(bag and (how == "use" or how == "equip"), "a line that could act outside a fight: " .. line)
+		if W.combat and how == "equip" then              -- /equip: only ever puts on, and only what can be worn
+			local it = W.bags[tonumber(bag)].items[tonumber(slot)]
+			if it and it.max and ITEMS[it.id][2] == "INVTYPE_SHIELD" and not W.blockEquipLine then DoEquip(tonumber(bag), tonumber(slot)) end
+		elseif W.combat then
 			bag, slot = tonumber(bag), tonumber(slot)
 			local it = W.bags[bag].items[slot]
 			if it and W.merchant then                  -- a "use" at a merchant sells
@@ -1620,6 +1623,48 @@ do  -- what a press of the swap key in a fight came to is noted, and said when i
 	eq(AoEFarmDB.diag.key.log[1], "1  -> no shield in the list", "and logged with the list index")
 	ok(Chat("has no fresh shield for this fight"), "and said")
 	Combat(false); Advance(2)
+
+	-- a game that does nothing with "/use" in a fight (WoW Forever 1.60.1): "/equip" is next
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockUse = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
+	eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 1", "the swap key starts with /use")
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1)
+	eq(AoEFarmDB.keyWay, nil, "one press without effect changes nothing yet")
+	PressKey(); Advance(1)
+	eq(AoEFarmDB.keyWay, 2, "the second does: the next way is taken")
+	ok(Chat("tries another way"), "and the player is told")
+	eq(W.worn[17].cur, 1, "nothing was put on in that fight")
+	Combat(false); Advance(2)
+	eq(W.worn[17].cur, 100, "after the fight the addon swaps by itself")
+	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 2", "and the swap key's list is written with /equip")
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1)
+	eq(W.worn[17].id, 101, "in the next fight the swap key puts the shield on that way")
+	eq(AoEFarmDB.keyRefused, nil, "nothing is called refused")
+	Combat(false); Advance(2)
+
+	-- neither way: said once, and remembered
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockUse = true; W.blockEquipLine = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 2 })
+	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 1", "the remembered way is used from the start")
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1); PressKey(); Advance(1)
+	eq(AoEFarmDB.keyRefused, true, "no way left: remembered")
+	ok(Chat("whatever the way"), "and said")
+	Combat(false); Advance(2)
+
+	-- the record of an earlier version already shows /use doing nothing: no second round of finding out
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y",
+		diag = { build = "1.60.1 70938", key = { log = { "1 /use [combat] 0 3 -> not put on: /use [combat] 0 3 (item 13529)", "4  -> list used up" } } } })
+	eq(AoEFarmDB.keyWay, 2, "an earlier record of /use without effect is taken over")
+	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 1", "so the list is written with /equip at once")
+	local saved = AoEFarmDB
+	saved.diag.build = "1.60.0 70001"; saved.diag.key = nil
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
+	Login(saved)
+	eq(AoEFarmDB.keyWay, nil, "after a game patch it starts with /use again")
 
 	-- a game that does not run the button's snippet: the first shield still goes on, and it is noted
 	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
