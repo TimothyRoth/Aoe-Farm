@@ -1,0 +1,6 @@
+* -text
+
+# not part of the addon as players install it
+/tests export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore

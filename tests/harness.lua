@@ -1,0 +1,821 @@
+-- Behaviour tests against a fake of the WoW API. Run with: python3 tests/run.py
+-- The fake models bags, worn items, durability, money, combat and the secure swap button -
+-- enough to drive the addon through whole situations and look at what it did.
+
+local unpack = unpack or table.unpack
+local loadstring = loadstring or load
+local failed, passed = 0, 0
+local function ok(cond, name)
+	if cond then passed = passed + 1; print("ok   " .. name)
+	else failed = failed + 1; print("FAIL " .. name) end
+end
+local function eq(a, b, name)
+	ok(a == b, name .. (a == b and "" or ("  (got " .. tostring(a) .. ", wanted " .. tostring(b) .. ")")))
+end
+
+-- ---- the world -----------------------------------------------------------------------------
+local ITEMS = {   -- id -> name, equipLoc, classID, price, bindType
+	[100] = { "Crest of Retribution", "INVTYPE_SHIELD", 4, 30000, 1 },
+	[101] = { "Barrier Shield", "INVTYPE_SHIELD", 4, 25000, 1 },
+	[102] = { "Unbound Shield", "INVTYPE_SHIELD", 4, 20000, 2 },
+	[103] = { "Dented Buckler", "INVTYPE_SHIELD", 4, 100, 0 },
+	[200] = { "Linen Cloth", "", 7, 13, 0 },
+	[201] = { "Broken Fang", "", 15, 80, 0 },
+	[202] = { "Healing Potion", "", 0, 5, 0 },
+	[203] = { "Quest Thing", "", 12, 0, 0 },
+	[204] = { "Green Sword", "INVTYPE_WEAPON", 2, 9000, 2 },
+	[205] = { "My Ret Mace", "INVTYPE_2HWEAPON", 2, 40, 1 },
+	[206] = { "Runecloth", "", 7, 400, 0 },
+	[300] = { "Hammer", "INVTYPE_WEAPON", 2, 5000, 1 },
+}
+local W
+local function Reset()
+	W = {
+		now = 1000, clock = 500000, money = 100000, combat = false, dead = false,
+		bags = { [0] = { size = 8, items = {} }, [1] = { size = 6, items = {} } },
+		worn = { [16] = { id = 300, cur = 90, max = 90 }, [17] = { id = 100, cur = 50, max = 100 } },
+		cursor = nil, timers = {}, chat = {}, cached = {},
+		blockPickup = false, blockEquip = false, equipDoesNothing = false, moveDoesNothing = false, uncached = {},
+		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
+		inside = false, resets = 0, grouped = false, leader = false,
+	}
+end
+Reset()
+local function Put(bag, slot, id, count, extra)
+	local it = { id = id, count = count or 1, bound = false }
+	for k, v in pairs(extra or {}) do it[k] = v end
+	W.bags[bag].items[slot] = it
+end
+local function Link(id) return "[" .. ITEMS[id][1] .. "]#" .. id end
+local function IdOf(link) return type(link) == "number" and link or tonumber(link:match("#(%d+)$")) end
+
+-- ---- widgets -------------------------------------------------------------------------------
+local frames, byName = {}, {}
+local Widget = {}
+Widget.__index = function(t, k)
+	local m = Widget[k]
+	if m then return m end
+	return function() end      -- any other widget call does nothing
+end
+local function NewWidget(kind, name, parent)
+	local w = setmetatable({ kind = kind, shown = true, parent = parent or false, kids = {}, attr = {}, scripts = {}, events = {}, id = 0 }, Widget)
+	if parent and parent.kids then parent.kids[#parent.kids + 1] = w end
+	if name then _G[name] = w; byName[name] = w end
+	frames[#frames + 1] = w
+	return w
+end
+function Widget:CreateTexture() return NewWidget("Texture", nil, nil) end
+function Widget:CreateFontString() return NewWidget("FontString", nil, nil) end
+function Widget:CreateAnimationGroup() return NewWidget("AnimationGroup", nil, nil) end
+function Widget:CreateAnimation() return NewWidget("Animation", nil, nil) end
+function Widget:SetHeight(h) self.height = h end
+function Widget:GetHeight() return self.height or 0 end
+function Widget:SetSize(w, h) self.width, self.height = w, h end
+function Widget:Show()
+	local was = self.shown
+	self.shown = true
+	if not was and self.scripts.OnShow then self.scripts.OnShow(self) end
+end
+function Widget:Hide() self.shown = false end
+function Widget:SetShown(v) if v then self:Show() else self:Hide() end end
+function Widget:IsShown() return self.shown end
+function Widget:IsVisible()
+	local f = self
+	while f do
+		if not f.shown then return false end
+		f = f.parent
+	end
+	return true
+end
+function Widget:GetParent() return self.parent or nil end
+function Widget:GetChildren() return unpack(self.kids) end
+function Widget:GetFrameLevel() return 1 end
+function Widget:SetID(id) self.id = id end
+function Widget:GetID() return self.id end
+function Widget:IsObjectType(t) return self.kind == t end
+function Widget:SetText(t) self.text = t end
+function Widget:GetText() return self.text end
+function Widget:GetStringHeight() return 200 end
+function Widget:GetCenter() return 100, 100 end
+function Widget:SetAttribute(k, v)
+	if self.secure and W.combat and not self.inSnippet then error("SetAttribute in combat on a secure frame") end
+	self.attr[k] = v
+end
+function Widget:GetAttribute(k) return self.attr[k] end
+function Widget:SetScript(k, fn) self.scripts[k] = fn end
+function Widget:HookScript(k, fn) self.scripts["hook" .. k] = fn end
+function Widget:RegisterEvent(e) self.events = self.events or {}; self.events[e] = true end
+function Widget:SetPoint(...) self.point = { ... } end
+
+UIParent = NewWidget("Frame", "UIParent")
+DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) W.chat[#W.chat + 1] = m end }
+function CreateFrame(kind, name, parent, template)
+	local w = NewWidget(kind, name, parent)
+	if template and template:find("Secure") then w.secure = true end
+	return w
+end
+function SecureHandlerWrapScript(frame, script, header, pre)
+	frame.snippet = assert(loadstring("local self, button, down = ...\n" .. pre))
+end
+function hooksecurefunc() end
+UISpecialFrames = {}
+SlashCmdList = {}
+STANDARD_TEXT_FONT = "font"
+
+local function Fire(event, ...)
+	for _, f in ipairs(frames) do
+		if f.events and f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
+	end
+end
+local function Advance(seconds)        -- run the timers that fall due
+	local target = W.now + seconds
+	while true do
+		local best
+		for i, t in ipairs(W.timers) do
+			if t.at <= target and (not best or t.at < W.timers[best].at) then best = i end
+		end
+		if not best then break end
+		local t = W.timers[best]
+		W.now = t.at
+		if t.every then t.at = t.at + t.every else table.remove(W.timers, best) end
+		t.fn()
+	end
+	W.clock = W.clock + (target - W.now)
+	W.now = target
+end
+C_Timer = {
+	After = function(d, fn) W.timers[#W.timers + 1] = { at = W.now + d, fn = fn } end,
+	NewTicker = function(d, fn) W.timers[#W.timers + 1] = { at = W.now + d, fn = fn, every = d } end,
+}
+function GetTime() return W.now end
+function time() return math.floor(W.clock + (W.now - 1000)) end
+function date() return "date" end
+function debugstack() return "" end
+
+-- ---- game API ------------------------------------------------------------------------------
+function GetItemInfoInstant(id)
+	id = IdOf(id)
+	local it = ITEMS[id]
+	return id, "type", "sub", it[2], 1, it[3], 0
+end
+function GetItemInfo(link)
+	local id = IdOf(link)
+	if W.uncached[id] then return nil end
+	local it = ITEMS[id]
+	return it[1], Link(id), 1, 1, 1, "type", "sub", 20, it[2], 1, it[4], it[3], 0, it[5]
+end
+C_Container = {
+	GetContainerNumSlots = function(bag) return W.bags[bag] and W.bags[bag].size or 0 end,
+	GetContainerNumFreeSlots = function(bag)
+		local b, n = W.bags[bag], 0
+		for s = 1, b.size do if not b.items[s] then n = n + 1 end end
+		return n, 0
+	end,
+	GetContainerItemInfo = function(bag, slot)
+		local it = W.bags[bag] and W.bags[bag].items[slot]
+		if not it then return nil end
+		return { itemID = it.id, stackCount = it.count, hyperlink = Link(it.id), isBound = it.bound, iconFileID = 134400,
+			isLocked = it.locked, hasNoValue = ITEMS[it.id][4] == 0 }
+	end,
+	GetContainerItemDurability = function(bag, slot)
+		local it = W.bags[bag].items[slot]
+		if it and it.max then return it.cur, it.max end
+	end,
+	PickupContainerItem = function(bag, slot)
+		W.pickups = (W.pickups or 0) + 1
+		if W.blockPickup and W.combat then
+			Fire("ADDON_ACTION_BLOCKED", "AoEFarm", "C_Container.PickupContainerItem()")
+			return
+		end
+		local items = W.bags[bag].items
+		if W.cursor then                    -- put down: the two slots change places
+			if W.moveDoesNothing and W.combat then return end
+			local c = W.cursor
+			W.cursor = nil
+			local from = W.bags[c.bag].items
+			from[c.slot], items[slot] = items[slot], from[c.slot]
+			W.moves = (W.moves or 0) + 1
+			Fire("BAG_UPDATE", bag)
+			Fire("BAG_UPDATE_DELAYED")
+		elseif items[slot] then
+			W.cursor = { bag = bag, slot = slot }
+		end
+	end,
+}
+local function DoEquip(bag, slot)       -- the shield at bag/slot changes place with the worn one
+	local it = W.bags[bag].items[slot]
+	local old = W.worn[17]
+	W.worn[17] = { id = it.id, cur = it.cur, max = it.max }
+	W.bags[bag].items[slot] = { id = old.id, count = 1, bound = true, cur = old.cur, max = old.max }
+	Fire("PLAYER_EQUIPMENT_CHANGED", 17, false)
+	Fire("BAG_UPDATE_DELAYED")
+end
+function EquipCursorItem(slot)
+	if not W.cursor or W.equipDoesNothing then return end
+	if W.blockEquip and W.combat then
+		Fire("ADDON_ACTION_BLOCKED", "AoEFarm", "EquipCursorItem()")
+		return
+	end
+	local c = W.cursor
+	W.cursor = nil
+	DoEquip(c.bag, c.slot)
+end
+function ClearCursor() W.cursor = nil end
+function GetCursorInfo() return W.cursor and "item" or nil end
+function SpellIsTargeting() return false end
+function IsInventoryItemLocked() return false end
+function GetInventoryItemID(_, slot) return W.worn[slot] and W.worn[slot].id end
+function GetInventoryItemLink(_, slot) return W.worn[slot] and Link(W.worn[slot].id) end
+function GetInventoryItemTexture(_, slot) return W.worn[slot] and "icon" end
+function GetInventoryItemDurability(slot)
+	local it = W.worn[slot]
+	if it then return it.cur, it.max end
+end
+function GetMoney() return W.money end
+function InCombatLockdown() return W.combat end
+function UnitIsDeadOrGhost() return W.dead end
+function UnitXP() return 0 end
+function UnitXPMax() return 1000 end
+function UnitLevel() return 60 end
+function GetMaxPlayerLevel() return 60 end
+function GetBuildInfo() return "1.60.1", "70938" end
+function GetBindingKey() return W.key end
+function GetBindingAction(key) return W.bound[key] or "" end
+function GetBindingName(action) return action end
+function SetBinding(key, action)
+	if W.key == key then W.key = nil end
+	W.bound[key] = action
+	if action == "CLICK AoEFarmSwapButton:LeftButton" then W.key = key end
+	return true
+end
+function GetCurrentBindingSet() return 1 end
+function SaveBindings() W.bindingsSaved = true end
+function HasFullControl() return not W.stunned end
+function IsInInstance() return W.inside, W.inside and "party" or "none" end
+function ResetInstances() W.resets = W.resets + 1 end
+function IsInGroup() return W.grouped end
+function UnitIsGroupLeader() return W.leader end
+function InRepairMode() return false end
+function IsCurrentSpell() return false end
+function PlaySound() W.sounds = W.sounds + 1 end
+function GetMacroIndexByName(name)
+	for i, m in ipairs(W.macros) do if m.name == name then return i end end
+	return 0
+end
+function CreateMacro(name, icon, body) W.macros[#W.macros + 1] = { name = name, body = body }; return #W.macros end
+function EditMacro(i, name, icon, body) W.macros[i] = { name = name, body = body }; return i end
+function GetMacroBody(i) return W.macros[i] and W.macros[i].body end
+function PickupMacro(i) W.macroPicked = i end
+
+-- ---- helpers for the tests -----------------------------------------------------------------
+local function Load()
+	for i = #frames, 1, -1 do frames[i] = nil end
+	UIParent = NewWidget("Frame", "UIParent")
+	local chunk = assert(loadfile(ADDON_FILE))
+	chunk("AoEFarm", {})
+end
+local function Login(saved)
+	saved = saved or {}
+	if saved.freshBetween == nil then saved.freshBetween = false end   -- its own tests switch it on
+	if saved.stage == nil then saved.stage = false end                 -- the same
+	if saved.swapPct == nil then saved.swapPct = 3 end                 -- 3 of 100 points
+	AoEFarmDB, AoEFarmCharDB = saved, nil
+	Load()
+	Fire("PLAYER_LOGIN")
+	Advance(0.3)
+end
+local function Combat(on)
+	W.combat = on
+	Fire(on and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED")
+end
+local function Wear(cur)             -- the worn shield loses durability
+	W.worn[17].cur = cur
+	Fire("UPDATE_INVENTORY_DURABILITY")
+end
+local function RunMacro(text)        -- "/use [combat] <bag> <slot>" lines, as the game runs them
+	for line in (text or ""):gmatch("[^\n]+") do
+		local bag, slot = line:match("^/use %[combat%] (%d+) (%d+)$")
+		assert(bag, "a line that could act outside a fight: " .. line)
+		if W.combat then
+			bag, slot = tonumber(bag), tonumber(slot)
+			local it = W.bags[bag].items[slot]
+			if it and it.max and ITEMS[it.id][2] == "INVTYPE_SHIELD" then DoEquip(bag, slot)
+			elseif it then W.used[#W.used + 1] = it.id end
+		end
+	end
+end
+local function PressKey()            -- the secure swap button, as the game runs it
+	local b = AoEFarmSwapButton
+	for _, down in ipairs({ true, false }) do
+		if b.scripts.PreClick then b.scripts.PreClick(b, "LeftButton", down) end
+		b.inSnippet = true
+		b.snippet(b, "LeftButton", down)
+		b.inSnippet = false
+		if down then RunMacro(b.attr.macrotext) end   -- useOnKeyDown: the macro runs on the press
+		if b.scripts.PostClick then b.scripts.PostClick(b, "LeftButton", down) end
+	end
+end
+local function PressAbility()        -- a macro of the player's: /click AoEFarmAuto LeftButton 1
+	RunMacro(AoEFarmAuto.attr.macrotext)
+end
+local function Chat(pattern)
+	for _, m in ipairs(W.chat) do if m:find(pattern) then return true end end
+	return false
+end
+local function Shields()             -- a worn Crest at 50/100 and three spares
+	Put(0, 1, 100, 1, { cur = 100, max = 100, bound = true })
+	Put(0, 2, 101, 1, { cur = 60, max = 90, bound = true })
+	Put(1, 3, 100, 1, { cur = 2, max = 100, bound = true })
+end
+local function NoErrors(name)
+	local e = AoEFarmDB and AoEFarmDB.diag and AoEFarmDB.diag.errors
+	ok(not e or #e == 0, name .. (e and e[1] and ("  " .. e[1]) or ""))
+end
+
+-- ---- tests ---------------------------------------------------------------------------------
+local before = {}
+for k in pairs(_G) do before[k] = true end
+local strays = {}          -- global names written while the addon runs
+setmetatable(_G, { __newindex = function(t, k, v)
+	if type(k) ~= "string" or not (k:find("^AoEFarm") or k:find("^EUI_") or k == "UIParent" or k:find("^BINDING_") or k:find("^SLASH_")) then
+		strays[#strays + 1] = tostring(k)
+	end
+	rawset(t, k, v)
+end })
+Reset(); Shields()
+Put(0, 3, 200, 3); Put(0, 4, 201, 1); Put(0, 5, 202, 5); Put(0, 6, 203, 1)
+Put(0, 7, 204, 1); Put(1, 1, 205, 1, { bound = true }); Put(1, 2, 206, 20)
+Login()
+local A = AoEFarm
+NoErrors("loads and scans without an error")
+do  -- the addon may only add names of its own to the global table
+	local mine = { AoEFarm = 1, AoEFarm_Toggle = 1, AoEFarmDB = 1, AoEFarmCharDB = 1, AoEFarmFrame = 1, AoEFarmSwapButton = 1, AoEFarmAuto = 1,
+		BINDING_HEADER_AOEFARM = 1, BINDING_NAME_AOEFARM_TOGGLE = 1, ["BINDING_NAME_CLICK AoEFarmSwapButton:LeftButton"] = 1,
+		SLASH_AOEFARM1 = 1, SLASH_AOEFARM2 = 1, UIParent = 1 }
+	local leaked = {}
+	for k in pairs(_G) do
+		if not before[k] and not mine[k] then leaked[#leaked + 1] = tostring(k) end
+	end
+	eq(table.concat(leaked, " "), "", "no global names besides its own")
+end
+eq(#A.S.spares, 3, "three spare shields found")
+eq(A.S.spares[1].cur, 100, "the freshest spare is first")
+eq(A.S.spares[3].cur, 2, "the worn-out spare is last")
+eq(A.S.free, 14 - 10, "free slots counted")
+eq(#A.S.cheap, 3, "three cheapest stacks")
+eq(A.S.cheap[1].value, 39, "cheapest: 3 Linen Cloth = 39c")
+eq(A.S.cheap[2].value, 80, "second: Broken Fang")
+eq(A.S.cheap[3].value, 8000, "third: 20 Runecloth (potion, quest item, bound mace and shields are left out)")
+ok(AoEFarmFrame.shown, "tiles are shown with a shield on")
+eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 1", "swap key: freshest shield first")
+eq(AoEFarmSwapButton.attr.aoemt2, "/use [combat] 0 2", "swap key: then the next better one")
+eq(AoEFarmSwapButton.attr.aoemt3, nil, "swap key: the worn-out spare is not offered")
+eq(A.Wanted(false), nil, "no swap while the worn shield is fine")
+
+-- out of combat, by itself
+Wear(3)
+Advance(0.3)
+eq(W.worn[17].cur, 100, "worn out outside a fight: the freshest shield is put on")
+eq(W.bags[0].items[1].cur, 3, "the old shield lies where the new one was")
+ok(Chat("shield changed"), "the change is announced")
+eq(W.cursor, nil, "nothing left on the cursor")
+NoErrors("no error during the swap")
+
+-- in a fight, the client lets it happen
+Combat(true)
+Wear(2)
+Advance(0.3)
+eq(W.worn[17].id, 101, "worn out in a fight: next shield (60/90) is put on")
+eq(AoEFarmDB.diag.combatSwap.ok, 1, "noted: swapping in a fight works")
+Combat(false); Advance(0.3)
+
+-- in a fight, the client blocks it
+Reset(); Shields(); W.blockPickup = true
+Login()
+A = AoEFarm
+Combat(true)
+Wear(1)
+Advance(3)
+eq(W.worn[17].cur, 1, "blocked in a fight: still the old shield")
+ok(AoEFarmDB.combatBlocked ~= nil, "the refusal is remembered")
+eq(W.pickups, 1, "and not tried again in this fight")
+ok(Chat("does not let an addon"), "the player is told once")
+ok((A.AlertText() or ""):find("SWAP SHIELD"), "warning line says SWAP SHIELD")
+PressKey()
+eq(W.worn[17].cur, 100, "the swap key works in the fight")
+Advance(1)
+PressKey()
+eq(W.worn[17].id, 101, "a second press takes the next shield, not the old one back")
+PressKey()
+eq(W.worn[17].id, 101, "a third press does nothing (list used up)")
+Combat(false); Advance(0.5)
+eq(AoEFarmSwapButton.attr.aoeidx, 0, "after the fight the key list is fresh")
+NoErrors("no error with a blocked swap")
+
+-- blocked in a fight, no key: swapped when the fight ends
+Reset(); Shields(); W.blockPickup = true
+Login({ combatBlocked = "x" })
+Combat(true); Wear(0); Advance(2)
+eq(W.worn[17].cur, 0, "known as blocked: nothing tried in the fight")
+eq(W.pickups, nil, "no call at all")
+Combat(false); Advance(0.5)
+eq(W.worn[17].cur, 100, "swapped the moment the fight ends")
+
+-- in a fight, the call has no effect and nothing is reported
+Reset(); Shields(); W.equipDoesNothing = true
+Login()
+Combat(true); Wear(1); Advance(8)
+eq(W.worn[17].cur, 1, "no effect in a fight: old shield stays")
+eq(W.pickups, 5, "given up after five tries")
+eq(W.cursor, nil, "cursor cleared every time")
+W.equipDoesNothing = false
+Combat(false); Advance(0.5)
+eq(W.worn[17].cur, 100, "and done after the fight")
+
+-- nothing better in the bags
+Reset(); Put(0, 1, 100, 1, { cur = 2, max = 100, bound = true })
+Login()
+A = AoEFarm
+Wear(1); Advance(1)
+eq(W.worn[17].cur, 1, "no fresh shield: nothing happens")
+ok((A.AlertText() or ""):find("LAST SHIELD"), "warning: LAST SHIELD - REPAIR")
+Wear(0); Advance(1)
+eq(W.worn[17].cur, 2, "a broken shield is still replaced by one with 2 left")
+
+-- a shield that would bind is never put on; a held item is left alone
+Reset(); Put(0, 1, 102, 1, { cur = 80, max = 80, bound = false })
+Login()
+Wear(1); Advance(1)
+eq(W.worn[17].id, 100, "a bind-on-equip shield is not used")
+Reset(); Shields()
+Login()
+W.cursor = { bag = 0, slot = 5 }
+Wear(1); Advance(1)
+eq(W.worn[17].cur, 1, "with something on the cursor: wait")
+W.cursor = nil
+Advance(1)
+eq(W.worn[17].cur, 100, "and swap once the cursor is free")
+
+-- automatic swap off, the whole addon off
+Reset(); Shields()
+Login({ autoSwap = false })
+A = AoEFarm
+Wear(1); Advance(2)
+eq(W.worn[17].cur, 1, "automatic swap off: nothing by itself")
+ok((A.AlertText() or ""):find("SWAP SHIELD"), "but the warning asks for it")
+SlashCmdList.AOEFARM("swap"); Advance(1)
+eq(W.worn[17].cur, 100, "/aoe swap does it")
+Reset(); Shields(); Put(0, 3, 200, 3)
+Login()
+SlashCmdList.AOEFARM("off"); Advance(0.3)
+ok(not AoEFarmFrame.shown, "/aoe off hides the tiles")
+eq(AoEFarmSwapButton.attr.aoemt1, nil, "off: the swap key has nothing to use")
+Wear(1); Advance(2)
+eq(W.worn[17].cur, 1, "off: no swap")
+Combat(true); Combat(false)
+eq(AoEFarmCharDB.session, nil, "off: no session is started")
+AoEFarm_Toggle(); Advance(0.5)
+ok(AoEFarmFrame.shown, "the toggle brings it back")
+eq(W.worn[17].cur, 100, "and the overdue swap happens")
+NoErrors("no error around on/off")
+
+-- session: coins and loot together
+Reset(); Shields()
+Login()
+A = AoEFarm
+eq(A.Rate(), nil, "no rate before the first fight")
+Combat(true); Combat(false)
+Advance(1800)
+W.money = W.money + 20000
+Put(0, 3, 206, 20)                      -- 20 Runecloth = 80s
+Fire("PLAYER_MONEY"); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
+local s = AoEFarmCharDB.session
+eq(s.now - s.base, 28000, "earned = 2g coins + 80s loot")
+local rate = A.Rate()
+ok(rate > 55000 and rate < 57000, "about 5g 60s per hour after half an hour  (" .. tostring(rate) .. ")")
+W.bags[0].items[3] = nil; W.money = W.money + 8000     -- sold to a vendor
+Fire("PLAYER_MONEY"); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
+eq(s.now - s.base, 28000, "selling the loot changes nothing")
+W.money = W.money - 5000                                -- repair
+Fire("PLAYER_MONEY"); Advance(0.3)
+eq(s.now - s.base, 23000, "a repair bill counts against it")
+Wear(3); Advance(0.5)
+eq(s.now - s.base, 23000, "changing shields changes nothing")
+W.uncached[206] = true; Put(0, 4, 206, 5); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
+eq(s.now - s.base, 23000, "an item the client has no data for yet: the number waits")
+W.uncached[206] = nil; Fire("GET_ITEM_INFO_RECEIVED"); Advance(0.3)
+eq(s.now - s.base, 25000, "and catches up when the data arrives")
+eq(A.Money(123456), "12|cffffd700g|r 34|cffc7c7cfs|r", "money text")
+
+-- bag marks on the bag addon's buttons
+Reset(); Shields(); Put(0, 3, 200, 3); Put(1, 2, 206, 20)
+EUI_MainBagFrame = nil
+Login()
+local bagFrame = NewWidget("Frame", "EUI_MainBagFrame", UIParent)
+local bagChild = NewWidget("Frame", nil, NewWidget("ScrollFrame", nil, bagFrame))   -- nested as in EllesmereUIBags
+local buttons = {}
+for _, at in ipairs({ { 0, 3 }, { 1, 2 }, { 0, 1 } }) do
+	local holder = NewWidget("Frame", nil, bagChild); holder.id = at[1]
+	local b = NewWidget("ItemButton", nil, holder); b.id = at[2]
+	buttons[#buttons + 1] = b
+end
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+local function Mark(b) return b.kids[1] end
+ok(Mark(buttons[1]) and Mark(buttons[1]).shown, "cheapest stack is marked")
+ok(Mark(buttons[2]) and Mark(buttons[2]).shown, "second cheapest is marked")
+ok(not Mark(buttons[3]), "a shield is not marked")
+SlashCmdList.AOEFARM("off"); Advance(0.5)
+ok(not Mark(buttons[1]).shown, "off: marks are gone")
+SlashCmdList.AOEFARM("on"); Advance(0.5)
+
+-- the window
+SlashCmdList.AOEFARM("")
+ok(AoEFarmWindow and AoEFarmWindow.shown, "/aoe opens the window")
+Advance(2)
+NoErrors("no error with the window open")
+ok(AoEFarmWindow.height and AoEFarmWindow.height > 300, "the window sizes itself to its content")
+AoEFarmWindow.ShowPage("settings"); Advance(1)
+NoErrors("no error on the settings page")
+do  -- every switch in the window can be clicked
+	local clicked = 0
+	local function ClickAll(frame)
+		for _, k in ipairs(frame.kids) do
+			if k.kind == "Button" and k.scripts.OnClick and rawget(k, "Refresh") then
+				k.scripts.OnClick(k); k.scripts.OnClick(k)      -- there and back
+				clicked = clicked + 1
+			end
+			ClickAll(k)
+		end
+	end
+	ClickAll(AoEFarmWindow)
+	Advance(1)
+	ok(clicked >= 12, "a switch for every feature (" .. clicked .. " switches)")
+	ok(AoEFarmDB.enabled and AoEFarmDB.autoSwap and AoEFarmDB.locked, "switching there and back leaves the settings as they were")
+	NoErrors("no error from clicking every switch")
+end
+AoEFarmWindow.ShowPage("overview"); Advance(1)
+SlashCmdList.AOEFARM("")
+ok(not AoEFarmWindow.shown, "/aoe closes it")
+
+-- between fights: wear the freshest, learn what a fight costs
+Reset(); Shields()
+Login({ freshBetween = true })
+A = AoEFarm
+Advance(1)
+eq(W.worn[17].cur, 100, "between fights the freshest shield goes on (100 instead of 50)")
+eq(W.bags[0].items[1].cur, 50, "the half-worn one waits in the bags")
+Combat(true)
+Wear(90); Wear(70); Wear(55)
+Advance(1)
+eq(W.worn[17].cur, 55, "in a fight nothing changes while the shield holds")
+Combat(false); Advance(1)
+eq(A.PullWear(), 45, "what the fight cost the shield is remembered (45)")
+eq(W.worn[17].cur, 55, "after the fight: 60 is only 5 fresher than 55, so the 55 stays on")
+Combat(true); Wear(30); Combat(false); Advance(1)
+eq(W.worn[17].cur, 60, "next fight took it to 30: now the 60 goes on")
+eq(A.AlertText(), nil, "60 lasts a fight of 45: no warning")
+Combat(true); Wear(12); Combat(false); Advance(1)
+eq(W.worn[17].cur, 50, "then the 50")
+Combat(true); Wear(8); Combat(false); Advance(1)
+eq(A.PullWear(), 48, "largest loss of the last fights: 48")
+eq(A.AlertText(), "SHIELDS LOW - REPAIR", "no shield left that lasts such a fight: repair")
+NoErrors("no error between fights")
+
+-- the rate of the last ten minutes
+Reset(); Shields()
+Login()
+A = AoEFarm
+Combat(true); Combat(false)
+Advance(1200)                                   -- twenty idle minutes
+eq(A.RecentRate(), 0, "nothing earned in the last ten minutes")
+W.money = W.money + 10000; Fire("PLAYER_MONEY"); Advance(300)
+local recent, whole = A.RecentRate(), A.Rate()
+ok(recent > 55000 and recent < 65000, "1g in the last ten minutes = about 6g per hour  (" .. tostring(recent) .. ")")
+ok(whole > 23000 and whole < 25000, "while the whole session says about 2g 40s per hour  (" .. tostring(whole) .. ")")
+
+-- warnings
+Reset(); Shields()
+Login()
+A = AoEFarm
+Combat(true); Advance(1)
+eq(A.AlertText(), nil, "a fight just started: no warning yet")
+Advance(3)
+eq(A.AlertText(), "NOT ATTACKING", "three seconds without auto-attack in a fight")
+Fire("PLAYER_ENTER_COMBAT")
+eq(A.AlertText(), nil, "attacking: quiet")
+W.worn[16].cur = 5; Fire("UPDATE_INVENTORY_DURABILITY")
+eq(A.AlertText(), "WEAPON NEARLY BROKEN", "weapon at 5/90")
+AoEFarmDB.warnWeapon = false
+eq(A.AlertText(), nil, "each warning can be switched off")
+Combat(false)
+NoErrors("no error at the end")
+
+-- ---- the middle of a fight: the client refuses the addon, the player's key press does it ----
+Reset(); Shields(); W.blockEquip = true; W.key = "F5"
+Login({ stage = true })
+A = AoEFarm
+eq(A.Launch().bag * 1000 + A.Launch().slot, 1006, "the launch slot is the last free bag slot")
+eq(AoEFarmAuto.attr.macrotext, "/use [combat] 1 6", "the ability button points at it")
+eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 1 6\n/use [combat] 0 1", "the swap key: launch slot first, then its list")
+PressAbility()
+eq(#W.used, 0, "outside a fight an ability press touches nothing")
+Combat(true)
+PressAbility()
+eq(W.worn[17].cur, 50, "in a fight with a healthy shield an ability press changes nothing")
+Wear(3); Advance(0.3)
+ok(AoEFarmDB.combatBlocked ~= nil, "the client refuses to put it on: remembered")
+Advance(1)
+eq(W.worn[17].cur, 3, "still the old shield")
+eq(W.bags[1].items[6] and W.bags[1].items[6].cur, 100, "the fresh shield is laid ready in the launch slot")
+eq(W.cursor, nil, "nothing left on the cursor")
+eq(A.AlertText(), "SWAP SHIELD - F5", "the warning names the key")
+ok(W.sounds >= 1, "and a sound comes with it")
+PressAbility()
+eq(W.worn[17].cur, 100, "the next ability press puts it on")
+eq(W.bags[1].items[6], nil, "the worn-out shield is moved out of the launch slot at once")
+eq(W.bags[1].items[5] and W.bags[1].items[5].cur, 3, "to a free slot the swap key does not use")
+PressAbility(); PressAbility()
+eq(W.worn[17].cur, 100, "more presses do not bring the old shield back")
+Advance(1)
+ok(Chat("shield changed"), "the change is announced")
+ok(not (A.AlertText() or ""):find("SWAP"), "the swap warning is gone")
+Wear(2); Advance(1.5)
+eq(W.bags[1].items[6] and W.bags[1].items[6].id, 101, "worn out again: the next shield is laid ready")
+PressKey()
+eq(W.worn[17].id, 101, "and the swap key puts it on")
+Advance(1)
+eq(AoEFarmDB.diag.stage.ok, 2, "noted: laying ready worked twice")
+eq(AoEFarmDB.diag.stage.used, 2, "and both were put on by a key press")
+Put(1, 6, 202, 5); Fire("BAG_UPDATE", 1)
+eq(W.bags[1].items[6], nil, "loot that lands in the launch slot is moved out")
+PressAbility()
+eq(#W.used, 0, "so an ability press never uses loot")
+Combat(false); Advance(0.5)
+NoErrors("no error while laying shields ready")
+
+-- the warning without a key, with and without an ability macro
+Reset(); Shields(); W.blockEquip = true
+Login({ stage = true, combatBlocked = "x" })
+A = AoEFarm
+Combat(true); Wear(1); Advance(1.5)
+eq(A.AlertText(), "SWAP SHIELD - PICK A KEY: /AOE", "no key and no macro: the warning says what to do")
+Combat(false); Advance(0.5)
+Reset(); Shields(); W.blockEquip = true
+Login({ stage = true, combatBlocked = "x" })
+A = AoEFarm
+A.MakeAbilityMacro(" Consecration ")
+eq(W.macros[1] and W.macros[1].name, "AoE Consecration", "an ability macro is made")
+eq(W.macros[1].body, "#showtooltip Consecration\n/click AoEFarmAuto LeftButton 1\n/cast Consecration", "it clicks the launch button and casts")
+eq(W.macroPicked, 1, "and hangs on the cursor for the action bar")
+A.MakeAbilityMacro("Consecration")
+eq(#W.macros, 1, "making it again changes the same macro")
+A.MakeSwapMacro()
+eq(W.macros[2] and W.macros[2].body, "#showtooltip 17\n/click AoEFarmSwapButton LeftButton 1", "the swap button macro")
+Combat(true); Wear(1); Advance(1.5)
+eq(A.AlertText(), "SWAP SHIELD - YOUR MACRO", "with an ability macro and no key the warning points at it")
+A.MakeAbilityMacro("Holy Shield")
+eq(#W.macros, 2, "no macros are made in a fight")
+Combat(false); Advance(0.5)
+
+-- laying ready is refused as well: the swap key still has its list
+Reset(); Shields(); W.blockEquip = true; W.moveDoesNothing = true; W.key = "F5"
+Login({ stage = true })
+Combat(true); Wear(1); Advance(6)
+ok(AoEFarmDB.stageBlocked ~= nil, "three moves without effect: remembered")
+eq(W.cursor, nil, "cursor cleared")
+local movesTried = W.pickups
+Advance(5)
+eq(W.pickups, movesTried, "and not tried again")
+PressKey()
+eq(W.worn[17].cur, 100, "the swap key puts on the first shield of its list")
+Combat(false); Advance(0.5)
+SlashCmdList.AOEFARM("retry")
+eq(AoEFarmDB.stageBlocked, nil, "/aoe retry forgets the refusals")
+eq(AoEFarmDB.combatBlocked, nil, "both of them")
+
+-- the swap key with everything fresh at the start of the fight
+Reset()
+W.worn[17] = { id = 100, cur = 100, max = 100 }
+Put(0, 1, 100, 1, { cur = 100, max = 100, bound = true })
+Login({ combatBlocked = "x" })
+eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 1", "a spare that is no fresher than the worn shield is on the key's list all the same")
+Combat(true); Wear(2)
+PressKey()
+eq(W.worn[17].cur, 100, "so the key works when the worn one runs down in that fight")
+Combat(false); Advance(0.5)
+
+-- the swap key outside a fight never "uses" a shield (that would sell it at a merchant)
+Reset(); Shields(); W.key = "F5"
+Login({ autoSwap = false })
+PressKey()
+eq(W.worn[17].cur, 100, "outside a fight the swap key puts the freshest shield on")
+eq(#W.used, 0, "without using anything from the bags")
+PressKey()
+ok(Chat("no fresher shield"), "and says so when there is nothing fresher")
+
+-- a stun is not the client refusing
+Reset(); Shields()
+Login()
+Combat(true); Wear(3); Advance(0.3)
+eq(W.worn[17].cur, 100, "the client lets the addon swap in a fight")
+W.stunned = true; W.pickups = 0
+Wear(2); Advance(8)
+eq(W.pickups, 0, "stunned: nothing is tried")
+eq(AoEFarmDB.combatBlocked, nil, "and nothing is concluded from it")
+W.stunned = false; Advance(1)
+eq(W.worn[17].id, 101, "swapped once the stun is over")
+Combat(false); Advance(0.5)
+
+-- only shields that are bound count as spares
+Reset(); Put(0, 1, 103, 1, { cur = 30, max = 30, bound = false })
+Login()
+A = AoEFarm
+eq(#A.S.spares, 0, "a shield that just dropped is not a spare")
+
+-- the threshold is a percentage, 1% unless changed
+Reset(); Shields()
+Login({ swapPct = 1 })
+A = AoEFarm
+Wear(2); Advance(1)
+eq(W.worn[17].cur, 2, "1%: at 2 of 100 nothing yet")
+Wear(1); Advance(1)
+eq(W.worn[17].cur, 100, "1%: swapped at 1 of 100, before it breaks")
+Reset(); Shields()
+Login({ swapPct = 10 })
+Wear(11); Advance(1)
+eq(W.worn[17].cur, 11, "10%: at 11 of 100 nothing yet")
+Wear(10); Advance(1)
+eq(W.worn[17].cur, 100, "10%: swapped at 10 of 100")
+Reset(); Shields()
+W.worn[17] = { id = 100, cur = 1, max = 40 }
+Login({ swapPct = 1, autoSwap = false })
+A = AoEFarm
+ok((A.AlertText() or ""):find("SWAP SHIELD"), "never later than the last point, however small the shield")
+
+-- picking the swap key
+Reset(); Shields()
+Login()
+A = AoEFarm
+W.bound["F"] = "INTERACTTARGET"
+ok(not A.BindSwapKey("F"), "a key that already does something is not taken")
+ok(Chat("already does"), "and the player is told")
+eq(W.bound["F"], "INTERACTTARGET", "its binding is untouched")
+ok(A.BindSwapKey("SHIFT-F5"), "a free key is bound")
+eq(W.key, "SHIFT-F5", "to the swap button")
+ok(W.bindingsSaved, "and saved")
+A.BindSwapKey("F6")
+eq(W.bound["SHIFT-F5"], nil, "picking another key frees the old one")
+eq(W.key, "F6", "and binds the new one")
+Combat(true)
+ok(not A.BindSwapKey("F7"), "not in a fight")
+Combat(false); Advance(0.5)
+NoErrors("no error at the very end")
+
+
+-- the Reset dungeon button
+local function Zone(inside) W.inside = inside; Fire("PLAYER_ENTERING_WORLD", false, false) end
+Reset(); Shields()
+Login()
+A = AoEFarm
+local rb = A.ResetButton
+ok(not rb.shown, "no reset button to begin with")
+Zone(true)
+ok(not rb.shown, "none inside the dungeon")
+Zone(false)
+ok(rb.shown, "walking out of a dungeon shows it")
+rb.scripts.OnClick(rb, "LeftButton")
+eq(W.resets, 1, "one click resets, without a question")
+ok(not rb.shown, "and the button is gone")
+Zone(true); Zone(false)
+Advance(61)
+ok(not rb.shown, "after a minute it is gone by itself")
+Zone(true); Zone(false)
+rb.scripts.OnClick(rb, "RightButton")
+eq(W.resets, 1, "a right-click only hides it")
+ok(not rb.shown, "hidden")
+Zone(false)
+ok(not rb.shown, "changing zones outside does not show it")
+Zone(true); W.grouped = true; Zone(false)
+ok(not rb.shown, "not for someone in a group who does not lead it")
+Zone(true); W.leader = true; Zone(false)
+ok(rb.shown, "but for the leader")
+Combat(true)
+ok(not rb.shown, "a fight hides it")
+Combat(false); Advance(0.5)
+W.grouped = false
+Zone(true); W.dead = true; Zone(false)
+ok(not rb.shown, "not for a ghost")
+W.dead = false
+AoEFarmDB.showReset = false
+Zone(true); Zone(false)
+ok(not rb.shown, "switched off: never")
+AoEFarmDB.showReset = true
+Zone(true); W.inside = false; Fire("PLAYER_ENTERING_WORLD", true, false)
+ok(not rb.shown, "not at login")
+SlashCmdList.AOEFARM("reset")
+eq(W.resets, 2, "/aoe reset does it as well")
+NoErrors("no error around the reset button")
+
+eq(table.concat(strays, " "), "", "no global name written while running")
+print(("%d passed, %d failed"):format(passed, failed))
+if failed > 0 then error(failed .. " test(s) failed") end

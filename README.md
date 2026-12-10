@@ -1,0 +1,98 @@
+# AoE Farm
+
+A small addon for **WoW Forever** (interface 16001) for shield AoE farming, built for a protection paladin. It takes the chores of the farm off your head: the shield that wears out, the bags that fill up, the dungeon that wants resetting, and the question whether the run is worth it.
+
+## First steps
+
+1. Carry a few spare shields that are already bound to you.
+2. Type `/aoe`, open *Settings*, and under **In the middle of a fight** click the swap key box and press the key you want.
+
+That is all. Everything else works by itself and can be switched off one by one.
+
+## What you get
+
+**Three tiles** next to your cooldown icons (they only show while a shield is on). A tile that needs you pulses red: the shield tile when the shield is worn out, the bag tile when the bags are full.
+
+| Tile | Shows |
+| --- | --- |
+| Shield | Durability left in percent, green / yellow / red, with a bar underneath. The small `+2` is the number of fresh shields still in your bags. |
+| Bag | Free bag slots. Yellow from 5, red from 2. |
+| Coin | Gold per hour of the session: coins and loot together (loot at vendor price). `-` until the first fight. |
+
+**Shield swap.** Between fights the freshest shield from your bags is put on by itself, so the wear spreads over all of them. When the worn shield is down to 1% (you choose the percentage in the settings; it is never as late as 0), it is changed on the spot. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
+
+**In the middle of a fight** the game may refuse an addon that changes equipment, while it always allows your own key press. AoE Farm finds out by itself which of these works and uses the first that does:
+
+1. It puts the fresh shield on by itself.
+2. If the game refuses that: it lays the fresh shield ready in a free bag slot and shows `SWAP SHIELD - <your key>`, with a sound. One press of your **swap key** puts it on.
+3. If the game refuses even that: the swap key goes through the shields that were in your bags when the fight began, one per press.
+
+Two extras, both one click in the settings:
+
+- **Swap with an ability.** Type an ability (Consecration is filled in), click *Make macro*, and drop the macro on your bar in place of the ability. It casts as always, and the same press puts on the shield that lies ready. You never press an extra key. You can make one for several abilities, or add the line `/click AoEFarmAuto LeftButton 1` to a macro of your own.
+- **Swap button.** *Make macro* gives you a button for the action bar that shows your worn shield and swaps on a click.
+
+Outside a fight the swap key simply puts on the freshest shield.
+
+**Reset dungeon.** When you walk out of a dungeon, a `RESET DUNGEON` button appears beside the tiles for a minute. One click resets, without a question. Right-click to dismiss it. It does not show inside a dungeon, in a fight, to a ghost, or when you are in a group you do not lead. `/aoe reset` does the same.
+
+**One warning line** in the middle of the screen, only when something needs you:
+
+- `SWAP SHIELD - <key>` - the fresh shield is waiting for your key press (or automatic swap is off)
+- `SWAP SHIELD - PICK A KEY: /AOE` - the same, but you have no swap key yet
+- `LAST SHIELD - REPAIR` / `SHIELD BROKEN - REPAIR` - nothing fresh left in the bags
+- `SHIELDS LOW - REPAIR` - between fights: no shield left that lasts a fight like your last ones
+- `WEAPON NEARLY BROKEN` - main hand at 10% or less (a broken weapon means no parry)
+- `BAGS FULL`
+- `NOT ATTACKING` - three seconds in a fight without auto-attack (your seal only heals you while you swing)
+
+**Bag marks.** The cheapest stacks in your bags get a red frame and a rank: `1` is what costs you least to throw away when the bags are full. Counted by vendor price of the whole stack. Left out on purpose: shields, soulbound gear, consumables, bags, reagents, ammunition, quest items, keys, and anything without a vendor price. Works with EllesmereUI Bags and the standard bags.
+
+## Using it
+
+- `/aoe` - the window. *Overview*: gold per hour (whole session and last 10 minutes), earned, time, every shield with its durability bar, the cheapest stacks. *Settings*: a switch for every feature.
+- The whole addon on or off: the switch in the window's header, `/aoe on` and `/aoe off`, a key (*Options > Keybindings > AddOns > AoE Farm on/off*), or a right-click on the minimap button. Off means off: nothing shown, swapped, marked or counted.
+- Minimap button: left-click opens the window, right-click switches the addon on or off. (It needs the button library another addon brings along, Plater for example; it can be switched off in the settings.)
+- `/aoe swap` - put on the freshest shield now.
+- `/aoe new` - start a new session.
+- `/aoe reset` - reset the dungeon.
+- `/aoe macro` - the swap button macro; `/aoe macro Consecration` - an ability macro.
+- `/aoe auto` - automatic swap on/off.
+- `/aoe retry` - forget what the game refused in a fight and find out again (also the *Test again* button in the settings).
+
+To move the tiles: switch *Locked* off in the settings, drag, switch it on again.
+
+## Good to know about the ready slot
+
+The slot the fresh shield is laid in is the last free slot of your bags, chosen before each fight, and only while at least two slots are free. Your swap key and ability macros "use" what lies there, and only in a fight. AoE Farm keeps it clear: the worn-out shield that comes off, or loot that lands there, is moved to another free slot at once. If your bags are completely full, that cannot be done; the `BAGS FULL` warning is the moment to make room. The whole way can be switched off (*Lay the fresh shield ready for that press*).
+
+## How the gold per hour is counted
+
+Worth = your coins + the vendor price of everything in your bags and on your character. The session starts with your first fight; "earned" is the worth now minus the worth then. So:
+
+- looted coins and looted items both count, items at vendor price (cloth or a blue you sell at the auction house is worth more than shown);
+- selling to a vendor changes nothing;
+- a repair bill counts against you, as does anything you buy;
+- putting things in the bank or the mail looks like a loss - start a new session after that.
+
+A session survives a reload or a short logout (up to 20 minutes).
+
+## Other addons
+
+AoE Farm keeps to itself. It changes no setting of another addon and none of the game on its own, replaces no function, and adds only names starting with `AoEFarm` (a test checks that). On the bags it only draws: the marks are its own frames laid over the bag buttons of EllesmereUI Bags or the standard bags, which it neither moves nor writes to.
+
+What it does to your character and account, and when:
+
+- it puts a shield from your bags on - only a bound shield, only in place of a shield;
+- in a fight it may move a shield into the ready slot, and whatever else lies there out of it;
+- it binds the swap key **you** press in the settings, and refuses a key that already does something;
+- it makes a macro when **you** click *Make macro*;
+- it resets your dungeons when **you** click `RESET DUNGEON`.
+
+## Installing
+
+Copy the folder `AoEFarm` into `World of Warcraft/_forever_/Interface/AddOns/` and restart the game.
+
+## Not in here
+
+How many dungeon runs you have left this hour (5 per hour): NovaInstanceTracker shows that.

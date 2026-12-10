@@ -1,0 +1,6 @@
+<Bindings>
+	<Binding name="CLICK AoEFarmSwapButton:LeftButton" header="AOEFARM" category="ADDONS" />
+	<Binding name="AOEFARM_TOGGLE" category="ADDONS">
+		AoEFarm_Toggle()
+	</Binding>
+</Bindings>

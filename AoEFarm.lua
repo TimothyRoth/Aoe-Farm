@@ -1,0 +1,2077 @@
+--[[
+AoE Farm - a small helper for shield AoE farming (built for a protection paladin on WoW Forever).
+
+What it does:
+  * Shield tile: the worn shield's durability as a number, a colour and a bar, plus how many
+    fresh shields are left in the bags.
+  * Shield swap: when the worn shield is nearly worn out, the freshest shield from the bags is
+    put on - by itself (can be switched off), or with a key (Key Bindings > AoE Farm).
+  * Bag tile: free bag slots. Gold tile: gold per hour of the session, coins and loot together.
+  * One warning line: shield worn out, weapon nearly broken, bags full, not attacking.
+  * Bag marks: the cheapest stacks in the bags (by vendor price) get a red frame and a rank,
+    so it is obvious what to throw away when the bags are full.
+
+/aoe opens the window with the session numbers and the settings.
+README.md describes all of it.
+]]
+
+local ADDON = ...
+local VERSION = "1.0.0"
+
+local OFFHAND, MAINHAND = 17, 16
+local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
+local MAX_KEY_SWAPS = 6       -- shields the swap key can cycle through in one fight
+local SESSION_GAP = 20 * 60   -- a session older than this at login is over
+local RESET_SECONDS = 60
+local ATTACK_GRACE = 3        -- seconds without auto-attack in a fight before the warning
+local WEAPON_LOW = 0.10       -- weapon durability fraction for the warning
+local FRESH_MARGIN = 10       -- between fights: change only for a shield this much fresher
+local RECENT = 10 * 60        -- the window of the "last 10 minutes" rate
+local BINDING = "CLICK AoEFarmSwapButton:LeftButton"
+
+-- Layout, in UI units from the screen centre. The defaults put the three tiles at the left end
+-- of the bottom icon row of the prot aura HUD (31 unit icons, 32 apart, bars 18.5 below).
+local TILE, TILE_Y, BAR_DY = 31, -258.5, -18.5
+local SHIELD_X, BAG_X, GOLD_X = -96, -128, -160
+local ALERT_Y = -43
+
+local DEFAULTS = {
+	enabled = true,       -- the whole addon; off = nothing is shown, swapped, marked or counted
+	showShield = true,    -- the three tiles
+	showBags = true,
+	showGold = true,
+	autoSwap = true,      -- put on the freshest shield without being asked
+	swapPct = 1,          -- ... once the worn one is down to this many percent, or less
+	freshBetween = true,  -- ... and between fights whenever a clearly fresher one is in the bags
+	stage = true,         -- in a fight: lay the fresh shield ready for the next key press
+	markCheap = true,     -- mark the cheapest stacks in the bags
+	markCount = 3,
+	warnShield = true,    -- "SWAP SHIELD", "LAST SHIELD - REPAIR", "SHIELD BROKEN - REPAIR"
+	warnWeapon = true,    -- "WEAPON NEARLY BROKEN"
+	warnBags = true,      -- "BAGS FULL"
+	warnAttack = true,    -- "NOT ATTACKING" in a fight
+	sound = true,         -- a sound with a new shield warning
+	showReset = true,     -- a "Reset dungeon" button for a minute after leaving one
+	always = false,       -- show the tiles without a shield on
+	minimapButton = true,
+	locked = true,
+	x = 0, y = 0,
+}
+
+-- Item classes that are never marked as "cheapest": consumables, bags, reagents, ammunition,
+-- quest items, keys. Shields and soulbound gear are left out as well (see Scan).
+local SKIP_CLASS = { [0] = true, [1] = true, [5] = true, [6] = true, [12] = true, [13] = true }
+
+local db, cdb                 -- AoEFarmDB (account), AoEFarmCharDB (character: the session)
+local C = C_Container
+local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+local GetItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+local floor, abs, max, min, format = math.floor, math.abs, math.max, math.min, string.format
+
+local S = {                   -- what the last scan found
+	worn = {},                -- the off-hand: id, link, icon, isShield, cur, max
+	spares = {},              -- shields in the bags, freshest first: bag, slot, id, link, cur, max
+	cheap = {},               -- cheapest stacks: bag, slot, link, count, value
+	free = 0,                 -- free slots in ordinary bags
+	freeSlots = {},           -- ... and where they are: bag, slot, in bag order
+	bagValue = 0,             -- vendor value of everything in the bags
+	wornValue = 0,            -- vendor value of everything worn
+	complete = false,         -- every item's data was there
+	weaponLow = false,
+}
+local inCombat, attacking, attackStopped = false, false, 0
+local swap = { tries = 0, at = 0, last = 0, combatOff = false }   -- the running attempt to change shields
+local Render, CheckShield, UpdateKeyList, RefreshWindow, MarkBags   -- defined further down
+
+local function Print(msg)
+	DEFAULT_CHAT_FRAME:AddMessage("|cff33ccffAoE Farm|r: " .. msg)
+end
+
+local function Plain(v)       -- a number the addon may calculate with
+	if type(v) ~= "number" then return nil end
+	if issecretvalue and issecretvalue(v) then return nil end
+	return v
+end
+
+local function Money(copper, short)
+	local neg = copper < 0
+	local c = floor(abs(copper) + 0.5)
+	local g, s, k = floor(c / 10000), floor(c % 10000 / 100), c % 100
+	local out
+	if g > 0 then
+		out = format("%d|cffffd700g|r %d|cffc7c7cfs|r", g, s)
+	elseif s > 0 then
+		out = short and format("%d|cffc7c7cfs|r", s) or format("%d|cffc7c7cfs|r %d|cffeda55fc|r", s, k)
+	else
+		out = format("%d|cffeda55fc|r", k)
+	end
+	return neg and ("-" .. out) or out
+end
+
+local function Clock(seconds)
+	seconds = max(0, floor(seconds))
+	return format("%d:%02d:%02d", floor(seconds / 3600), floor(seconds % 3600 / 60), seconds % 60)
+end
+
+local function Level(cur, maxv)     -- colour for a durability
+	local f = (maxv and maxv > 0) and cur / maxv or 0
+	if f > 0.5 then return 0.35, 1, 0.35 end
+	if f > 0.2 then return 1, 0.82, 0 end
+	return 1, 0.15, 0.1
+end
+
+-- "Worn out": at or under the percentage from the settings, and never less than one point,
+-- so the change comes before the shield breaks.
+local function LowAt(maxv)
+	return max(1, math.ceil((maxv or 0) * (tonumber(db.swapPct) or 1) / 100))
+end
+local function IsLow(item)
+	return item.cur <= LowAt(item.max)
+end
+
+local function Percent(cur, maxv)   -- for the tile: 1 as long as anything is left
+	if not (maxv and maxv > 0) then return cur end
+	return cur > 0 and max(1, floor(cur / maxv * 100 + 0.5)) or 0
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Errors and what the client refused: kept in the saved variables, so they can be read later.
+-- ---------------------------------------------------------------------------------------------
+
+local function Diag()
+	db.diag = db.diag or {}
+	return db.diag
+end
+
+local shownError
+local function OnError(err)
+	local d = Diag()
+	d.errors = d.errors or {}
+	if #d.errors < 20 then
+		d.errors[#d.errors + 1] = date("%Y-%m-%d %H:%M:%S") .. " " .. tostring(err) .. "\n" .. (debugstack and debugstack(2, 6, 0) or "")
+	end
+	if not shownError then
+		shownError = true
+		Print("something went wrong (kept for the author in the saved variables): " .. tostring(err))
+	end
+end
+
+local unpack = unpack or table.unpack
+local function Safe(fn, ...)
+	local n = select("#", ...)
+	if n == 0 then return xpcall(fn, OnError) end
+	local args = { ... }          -- plain Lua 5.1 xpcall passes no arguments on
+	return xpcall(function() return fn(unpack(args, 1, n)) end, OnError)
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Scan: bags and worn items
+-- ---------------------------------------------------------------------------------------------
+
+local function ScanWorn()
+	local w = S.worn
+	local id = GetInventoryItemID("player", OFFHAND)
+	w.id, w.isShield, w.cur, w.max = id, false, nil, nil
+	w.link = id and GetInventoryItemLink("player", OFFHAND)
+	w.icon = id and GetInventoryItemTexture("player", OFFHAND)
+	if id then
+		local _, _, _, loc = GetItemInfoInstant(id)
+		w.isShield = loc == "INVTYPE_SHIELD"
+		local cur, maxv = GetInventoryItemDurability(OFFHAND)
+		w.cur, w.max = Plain(cur), Plain(maxv)
+	end
+
+	local value, complete = 0, true
+	for slot = 1, 19 do
+		local link = GetInventoryItemLink("player", slot)
+		if link then
+			local name, _, _, _, _, _, _, _, _, _, price = GetItemInfo(link)
+			if name then value = value + (price or 0) else complete = false end
+		end
+	end
+	S.wornValue = value
+
+	local cur, maxv = GetInventoryItemDurability(MAINHAND)
+	cur, maxv = Plain(cur), Plain(maxv)
+	S.weaponLow = cur and maxv and maxv > 0 and cur / maxv <= WEAPON_LOW or false
+	return complete
+end
+
+local function ScanBags()
+	local spares, cheap, freeSlots = {}, {}, {}
+	local free, value, complete = 0, 0, true
+	for bag = 0, LAST_BAG do
+		local slots = C.GetContainerNumSlots(bag) or 0
+		if slots > 0 then
+			local f, family = C.GetContainerNumFreeSlots(bag)
+			local ordinary = (family or 0) == 0
+			if ordinary then free = free + (f or 0) end
+			for slot = 1, slots do
+				local info = C.GetContainerItemInfo(bag, slot)
+				local id = info and info.itemID
+				if not id then
+					if ordinary then freeSlots[#freeSlots + 1] = { bag = bag, slot = slot } end
+				else
+					local link, count = info.hyperlink, info.stackCount or 1
+					local _, _, _, loc, _, classID = GetItemInfoInstant(id)
+					local name, _, _, _, _, _, _, _, _, _, price = GetItemInfo(link or id)
+					if not name then
+						complete = false
+					else
+						local stack = info.hasNoValue and 0 or (price or 0) * count
+						value = value + stack
+						if loc == "INVTYPE_SHIELD" then
+							local cur, maxv = C.GetContainerItemDurability(bag, slot)
+							cur, maxv = Plain(cur), Plain(maxv)
+							-- Only shields that are bound to the player: one that would bind when
+							-- put on, or a shield that just dropped, is never touched.
+							if cur and maxv and maxv > 0 and info.isBound then
+								spares[#spares + 1] = { bag = bag, slot = slot, id = id, link = link, icon = info.iconFileID, cur = cur, max = maxv }
+							end
+						elseif stack > 0 and not SKIP_CLASS[classID or -1]
+							and not (info.isBound and (classID == 2 or classID == 4)) then
+							cheap[#cheap + 1] = { bag = bag, slot = slot, link = link, icon = info.iconFileID, count = count, value = stack }
+						end
+					end
+				end
+			end
+		end
+	end
+	table.sort(spares, function(a, b)
+		if a.cur ~= b.cur then return a.cur > b.cur end
+		if a.max ~= b.max then return a.max > b.max end
+		if a.bag ~= b.bag then return a.bag < b.bag end
+		return a.slot < b.slot
+	end)
+	table.sort(cheap, function(a, b)
+		if a.value ~= b.value then return a.value < b.value end
+		if a.bag ~= b.bag then return a.bag < b.bag end
+		return a.slot < b.slot
+	end)
+	for i = #cheap, (db.markCount or 3) + 1, -1 do cheap[i] = nil end
+	S.spares, S.cheap, S.free, S.freeSlots, S.bagValue = spares, cheap, free, freeSlots, value
+	return complete
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Session: gold per hour = (coins + vendor value of everything carried) now, minus at the start
+-- ---------------------------------------------------------------------------------------------
+
+local function Worth()
+	if not S.complete then return nil end
+	local money = Plain(GetMoney())
+	return money and (money + S.bagValue + S.wornValue)
+end
+
+local function SessionActive()
+	return cdb.session and cdb.session.base ~= nil
+end
+
+local samples                      -- for the rate of the last minutes, see below
+local function StartSession()
+	cdb.session = { start = time(), seen = time(), xp = 0 }
+	for i = #samples, 1, -1 do samples[i] = nil end
+	local worth = Worth()
+	if worth then cdb.session.base, cdb.session.now = worth, worth end   -- else: taken at the next complete scan
+end
+
+local function UpdateSession()
+	local s = cdb.session
+	if not s or not db.enabled then return end
+	s.seen = time()
+	local worth = Worth()
+	if not worth then return end
+	if s.base == nil then s.base = worth end
+	s.now = worth
+end
+
+-- The rate over the last ten minutes, from a sample a minute (kept in memory only).
+samples = {}
+local function Sample()
+	local s = cdb.session
+	if not (s and s.now) then return end
+	local now = time()
+	local last = samples[#samples]
+	if last and now - last.t < 60 then return end
+	samples[#samples + 1] = { t = now, worth = s.now }
+	while #samples > 1 and now - samples[2].t >= RECENT do table.remove(samples, 1) end
+end
+
+local function RecentRate()        -- copper per hour, or nil before two minutes of samples
+	local s, first = cdb.session, samples[1]
+	if not (s and s.now and first) then return nil end
+	local elapsed = time() - first.t
+	if elapsed < 120 then return nil end
+	return (s.now - first.worth) / elapsed * 3600
+end
+
+local function Rate()              -- copper per hour, or nil without a session
+	local s = cdb.session
+	if not (s and s.base and s.now) then return nil end
+	local elapsed = max(60, time() - s.start)
+	return (s.now - s.base) / elapsed * 3600
+end
+
+local lastXP, lastXPMax
+local function TrackXP()
+	local xp, xpMax = Plain(UnitXP("player")), Plain(UnitXPMax("player"))
+	if not (xp and xpMax) then return end
+	if lastXP and cdb.session then
+		-- less experience than before means a level-up in between
+		local gain = xp >= lastXP and xp - lastXP or (lastXPMax - lastXP) + xp
+		if gain > 0 then cdb.session.xp = (cdb.session.xp or 0) + gain end
+	end
+	lastXP, lastXPMax = xp, xpMax
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Shield swap
+--
+-- Outside a fight the addon simply puts the shield on. In a fight the client may refuse that
+-- to an addon, so there are three ways, each used only until the client has refused it:
+--   1. put it on directly;
+--   2. lay it ready: move the fresh shield into the launch slot, an empty bag slot the secure
+--      buttons point at. The next press of the swap key - or of any macro of the player's that
+--      clicks AoEFarmAuto, an ability macro for example - puts it on;
+--   3. the swap key's own list of shields, written before the fight.
+-- ---------------------------------------------------------------------------------------------
+
+local launch                 -- { bag, slot }: this fight's launch slot; only changes out of combat
+local keySlots = {}          -- bag*1000+slot of the shields on the swap key's list
+local stage = { at = 0, last = -10, moved = -10, tries = 0, off = false }
+local hasAbilityMacro = false
+
+local function AtLaunch(item)
+	return launch ~= nil and item.bag == launch.bag and item.slot == launch.slot
+end
+
+-- The shield lying ready in the launch slot, if it is fresher than the worn one.
+local function Staged()
+	if not launch then return nil end
+	for _, sp in ipairs(S.spares) do
+		if AtLaunch(sp) then return sp.cur > (S.worn.cur or 0) and sp or nil end
+	end
+	return nil
+end
+
+-- The shield to put on: the freshest in the bags, if it is better than the worn one.
+-- `force` is the player asking; otherwise only once the worn shield is down to the threshold.
+local function Wanted(force)
+	local w = S.worn
+	if not (w.isShield and w.cur) then return nil end
+	local best = S.spares[1]
+	if not best or best.cur <= w.cur then return nil end
+	if force then return best end
+	-- Between fights: start the next one with the freshest shield. That spreads the wear over
+	-- all shields, so none runs out in the middle of a fight until all of them are low.
+	if db.autoSwap and db.freshBetween and not inCombat and best.cur - w.cur >= FRESH_MARGIN then return best end
+	if not IsLow(w) then return nil end
+	if not IsLow(best) or w.cur == 0 then return best end
+	return nil
+end
+
+-- What one fight costs a shield: the largest loss in one of the last five fights.
+local fightWear, wearFrom = 0, nil
+local function PullWear()
+	local most = 0
+	for _, v in ipairs(cdb.wear or {}) do
+		if v > most then most = v end
+	end
+	return most
+end
+
+local function TrackWear()          -- after every look at the worn shield
+	local w = S.worn
+	if inCombat and wearFrom and wearFrom.id == w.id and w.cur and w.cur < wearFrom.cur then
+		fightWear = fightWear + (wearFrom.cur - w.cur)
+	end
+	wearFrom = (w.isShield and w.cur) and { id = w.id, cur = w.cur } or nil
+end
+
+local function FightOver()
+	if fightWear > 0 and not UnitIsDeadOrGhost("player") then
+		cdb.wear = cdb.wear or {}
+		table.insert(cdb.wear, fightWear)
+		while #cdb.wear > 5 do table.remove(cdb.wear, 1) end
+	end
+	fightWear = 0
+end
+
+local function CursorBusy()
+	return (GetCursorInfo and GetCursorInfo() ~= nil) or (SpellIsTargeting and SpellIsTargeting()) or false
+end
+
+local function HandsTied()          -- no moving of items right now
+	return UnitIsDeadOrGhost("player") or CursorBusy()
+		or (HasFullControl and not HasFullControl())      -- stunned, feared, charmed
+		or (InRepairMode and InRepairMode()) or false     -- the merchant's repair cursor
+end
+
+local function SwapKey()
+	return GetBindingKey and GetBindingKey(BINDING) or nil
+end
+
+local function DirectOff()          -- way 1 is refused in a fight
+	return swap.combatOff or db.combatBlocked ~= nil
+end
+
+local function StageOff()           -- way 2 is refused in a fight
+	return stage.off or db.stageBlocked ~= nil
+end
+
+local function CanStage()
+	return db.stage and launch ~= nil and not StageOff()
+end
+
+local function Note(key)
+	local d = Diag()
+	d[key] = d[key] or {}
+	return d[key]
+end
+
+local function Move(bag, slot, toBag, toSlot)
+	C.PickupContainerItem(bag, slot)
+	if CursorBusy() then C.PickupContainerItem(toBag, toSlot) end
+	if CursorBusy() then ClearCursor() end
+end
+
+local function DirectFailed(why)
+	if DirectOff() then return end
+	swap.combatOff = true
+	db.combatBlocked = why
+	local n = Note("combatSwap")
+	n.failed, n.why = (n.failed or 0) + 1, why
+	local key = SwapKey()
+	local how
+	if db.stage and not StageOff() then
+		how = "From now on I lay the fresh shield ready and SWAP SHIELD shows: " ..
+			(key and ("one press of " .. key .. " puts it on.") or "one press of your swap key puts it on - pick that key in /aoe, Settings.")
+	else
+		how = key and ("Press " .. key .. " when SWAP SHIELD shows.") or "Pick a swap key in /aoe, Settings: it works in a fight."
+	end
+	Print("the game does not let an addon put a shield on in the middle of a fight. " .. how)
+end
+
+local function Verify()
+	if swap.at == 0 then return end          -- already settled by the equipment event
+	swap.at = 0
+	Safe(function()
+		ScanWorn()
+		-- Five tries without effect and never a success: the client refuses. (After a success,
+		-- no effect means a stun or the like, and it is simply tried again.)
+		if swap.wasCombat and swap.tries >= 5 and not Note("combatSwap").ok and Wanted(swap.force) then
+			DirectFailed("no effect after " .. swap.tries .. " tries")
+		end
+		CheckShield()
+		Render()
+	end)
+end
+
+local function TrySwap(target, force)       -- way 1, and the only way needed outside a fight
+	local now = GetTime()
+	if now - swap.at < 0.8 then return end                    -- an attempt is still open
+	if HandsTied() then return end
+	local combat = InCombatLockdown() and true or false
+	if combat and DirectOff() then return end
+	if swap.tries >= 6 then                                   -- given up; once more after half a minute
+		if now - swap.last < 30 then return end
+		swap.tries = 0
+	end
+	local info = C.GetContainerItemInfo(target.bag, target.slot)
+	if not info or info.itemID ~= target.id then return end   -- the bags changed; the next scan retries
+	if info.isLocked or IsInventoryItemLocked(OFFHAND) then return end   -- still moving; the ticker retries
+	swap.tries = swap.tries + 1
+	swap.at, swap.last, swap.wasCombat, swap.force = now, now, combat, force
+	C.PickupContainerItem(target.bag, target.slot)
+	if CursorBusy() then EquipCursorItem(OFFHAND) end
+	if CursorBusy() then ClearCursor() end
+	C_Timer.After(0.9, Verify)
+end
+
+local function StageFailed(why)
+	if StageOff() then return end
+	stage.off = true
+	db.stageBlocked = why
+	local n = Note("stage")
+	n.failed, n.why = (n.failed or 0) + 1, why
+end
+
+local function StageVerify()
+	if stage.at == 0 then return end
+	stage.at = 0
+	Safe(function()
+		local info = launch and C.GetContainerItemInfo(launch.bag, launch.slot)
+		local n = Note("stage")
+		if info and info.itemID == stage.id then
+			n.ok = (n.ok or 0) + 1
+			stage.tries = 0
+		elseif stage.tries >= 3 and not n.ok then
+			StageFailed("no effect after " .. stage.tries .. " tries")
+		end
+		CheckShield()
+		Render()
+	end)
+end
+
+local function Stage(target)                -- way 2: the fresh shield into the launch slot
+	if not launch or AtLaunch(target) then return end         -- nowhere to put it, or it is there
+	local now = GetTime()
+	if now - stage.at < 0.8 or stage.tries >= 3 or HandsTied() then return end
+	if C.GetContainerItemInfo(launch.bag, launch.slot) then return end   -- taken: KeepLaunchClear first
+	local info = C.GetContainerItemInfo(target.bag, target.slot)
+	if not info or info.itemID ~= target.id or info.isLocked then return end
+	stage.tries = stage.tries + 1
+	stage.at, stage.last, stage.id = now, now, target.id
+	Move(target.bag, target.slot, launch.bag, launch.slot)
+	C_Timer.After(0.9, StageVerify)
+end
+
+-- In a fight the launch slot may only hold a shield that is waiting to be put on. Anything
+-- else - the worn-out shield that just came off, or loot - is moved out at once, because the
+-- secure buttons "use" whatever lies there.
+local function KeepLaunchClear()
+	if not (launch and InCombatLockdown()) or StageOff() then return end
+	local info = C.GetContainerItemInfo(launch.bag, launch.slot)
+	if not info or Staged() then return end
+	local now = GetTime()
+	if now - stage.moved < 0.8 or info.isLocked or HandsTied() then return end
+	local to, fallback
+	for i = #S.freeSlots, 1, -1 do
+		local f = S.freeSlots[i]
+		if not keySlots[f.bag * 1000 + f.slot] then to = f; break end
+		fallback = fallback or f
+	end
+	to = to or fallback
+	if not to then return end                -- bags full: it stays until the fight ends
+	stage.moved, stage.last = now, now
+	Move(launch.bag, launch.slot, to.bag, to.slot)
+end
+
+-- Straight from the bag events: the moment something lands in the launch slot, look and clear.
+local function LaunchWatch()
+	if not (db.enabled and launch and InCombatLockdown()) then return end
+	if not C.GetContainerItemInfo(launch.bag, launch.slot) then return end
+	ScanBags()
+	ScanWorn()
+	KeepLaunchClear()
+end
+
+CheckShield = function()
+	if not db.enabled then return end
+	KeepLaunchClear()
+	local target = Wanted(swap.force)
+	if not target then
+		swap.tries, swap.force = 0, nil
+		return
+	end
+	if not (db.autoSwap or swap.force) then return end
+	if InCombatLockdown() and DirectOff() then
+		if CanStage() and not Staged() then Stage(target) end
+		return
+	end
+	TrySwap(target, swap.force)
+end
+
+local function SwapNow()            -- the player asks: /aoe swap, the window, the swap key outside a fight
+	local w = S.worn
+	if not w.isShield then return Print("no shield worn.") end
+	local target = Wanted(true)
+	if not target then return Print("no fresher shield in the bags.") end
+	swap.tries, swap.force = 0, true
+	if InCombatLockdown() and DirectOff() then
+		local key = SwapKey()
+		if CanStage() then
+			stage.tries = 0
+			if not Staged() then Stage(target) end
+			return Print("the fresh shield lies ready: " .. (key and ("press " .. key .. ".") or "press your swap key (pick one in /aoe, Settings)."))
+		end
+		return Print("in a fight only the swap key can do it" .. (key and (": " .. key) or " - pick one in /aoe, Settings") .. ".")
+	end
+	TrySwap(target, true)
+end
+
+local function OnShieldChanged()    -- the off-hand item changed
+	if swap.at ~= 0 and swap.wasCombat then
+		local n = Note("combatSwap")
+		n.ok = (n.ok or 0) + 1
+	elseif inCombat and GetTime() - stage.last < 60 and Note("stage").ok then
+		local n = Note("stage")
+		n.used = (n.used or 0) + 1
+	end
+	if swap.at ~= 0 or inCombat then swap.announce = true end   -- said after the next scan
+	swap.at, swap.tries, swap.force = 0, 0, nil
+	stage.tries = 0
+end
+
+local function Announce()
+	swap.announce = nil
+	local w = S.worn
+	if not (w.isShield and w.cur) then return end
+	local fresh = 0
+	for _, sp in ipairs(S.spares) do
+		if not IsLow(sp) then fresh = fresh + 1 end
+	end
+	Print(format("shield changed: %s %d/%d - %d fresh left.", w.link or "?", w.cur, w.max or 0, fresh))
+end
+
+-- The secure buttons. Both run "/use [combat] <bag> <slot>", which the game allows in a fight
+-- and which does nothing outside one (there a "use" could sell a shield to a merchant). What
+-- they point at cannot be changed in a fight, so it is written before it.
+--   AoEFarmSwapButton: the swap key. The launch slot, then the next shield of its list; a
+--     press outside a fight goes to the plain swap instead.
+--   AoEFarmAuto: the launch slot only, so a macro may click it with every ability press.
+local function SecureButton(name)
+	local b = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate")
+	b:RegisterForClicks("AnyDown", "AnyUp")
+	b:SetAttribute("type", "macro")
+	b:SetAttribute("macrotext", "")
+	b:SetAttribute("useOnKeyDown", true)   -- act on the press, whatever "cast on key down" says
+	b:EnableMouse(false)
+	b:SetSize(1, 1)
+	b:SetAlpha(0)
+	b:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -400, 100)
+	b:Show()
+	return b
+end
+local keyHeader = CreateFrame("Frame", nil, UIParent, "SecureHandlerBaseTemplate")
+local keyButton = SecureButton("AoEFarmSwapButton")
+local autoButton = SecureButton("AoEFarmAuto")
+SecureHandlerWrapScript(keyButton, "OnClick", keyHeader, [[
+	if not down then return end
+	local i = (self:GetAttribute("aoeidx") or 0) + 1
+	self:SetAttribute("aoeidx", i)
+	self:SetAttribute("macrotext", self:GetAttribute("aoemt" .. i) or self:GetAttribute("aoelaunch") or "")
+]])
+keyButton:SetScript("PreClick", function(_, _, down)
+	if down and db and db.enabled and not InCombatLockdown() then Safe(SwapNow) end
+end)
+keyButton:SetScript("PostClick", function(_, _, down)
+	if not (down and db and InCombatLockdown()) then return end
+	swap.at, swap.wasCombat = GetTime(), false   -- so the change is announced
+	C_Timer.After(0.9, Verify)
+end)
+
+local keyListDirty = true
+UpdateKeyList = function()
+	if InCombatLockdown() then
+		keyListDirty = true
+		return
+	end
+	keyListDirty = false
+	local w, n = S.worn, 0
+	local on = db.enabled and w.isShield and w.cur
+	for k in pairs(keySlots) do keySlots[k] = nil end
+
+	-- the launch slot: the last free bag slot (loot fills the bags from the front), and only
+	-- while a second one is free for whatever has to leave it again
+	launch = nil
+	if on and db.stage and not StageOff() and #S.freeSlots >= 2 then
+		local f = S.freeSlots[#S.freeSlots]
+		launch = { bag = f.bag, slot = f.slot }
+	end
+	local launchLine = launch and format("/use [combat] %d %d", launch.bag, launch.slot) or nil
+	autoButton:SetAttribute("macrotext", launchLine or "")
+	keyButton:SetAttribute("aoelaunch", launchLine)
+
+	if on then
+		for _, sp in ipairs(S.spares) do
+			if n < MAX_KEY_SWAPS and (not IsLow(sp) or (n == 0 and sp.cur > w.cur)) then
+				n = n + 1
+				keySlots[sp.bag * 1000 + sp.slot] = true
+				keyButton:SetAttribute("aoemt" .. n,
+					(launchLine and (launchLine .. "\n") or "") .. format("/use [combat] %d %d", sp.bag, sp.slot))
+			end
+		end
+	end
+	for i = n + 1, MAX_KEY_SWAPS do keyButton:SetAttribute("aoemt" .. i, nil) end
+	keyButton:SetAttribute("aoeidx", 0)
+	keyButton:SetAttribute("macrotext", "")
+end
+
+-- The swap key, picked in the window. A key that already does something is never taken.
+local function BindSwapKey(key)             -- nil takes the key away
+	if InCombatLockdown() then
+		Print("keys cannot be changed in a fight.")
+		return false
+	end
+	if key then
+		local used = GetBindingAction and GetBindingAction(key, true) or ""
+		if used ~= "" and used ~= BINDING then
+			local name = GetBindingName and GetBindingName(used) or used
+			Print(key .. " already does \"" .. tostring(name) .. "\". Pick another key.")
+			return false
+		end
+	end
+	for _, old in ipairs({ GetBindingKey(BINDING) }) do SetBinding(old) end
+	if key then SetBinding(key, BINDING) end
+	if SaveBindings and GetCurrentBindingSet then SaveBindings(GetCurrentBindingSet()) end
+	if key then Print(key .. " now puts on the freshest shield - in a fight as well.") end
+	return true
+end
+
+-- Macros for the action bars. Made only when the player asks for one in the window.
+local CLICK_AUTO = "/click AoEFarmAuto LeftButton 1"
+local CLICK_SWAP = "/click AoEFarmSwapButton LeftButton 1"
+
+local function FindAbilityMacros()          -- does a macro of the player's click AoEFarmAuto?
+	hasAbilityMacro = false
+	if not GetMacroBody then return end
+	for i = 1, (MAX_ACCOUNT_MACROS or 120) + (MAX_CHARACTER_MACROS or 30) do
+		local body = GetMacroBody(i)
+		if body and body:find("AoEFarmAuto", 1, true) then
+			hasAbilityMacro = true
+			return
+		end
+	end
+end
+
+local function MakeMacro(name, body)
+	if InCombatLockdown() then return Print("macros cannot be made in a fight.") end
+	local index = GetMacroIndexByName(name) or 0
+	local ok
+	if index > 0 then
+		ok = pcall(EditMacro, index, name, "INV_MISC_QUESTIONMARK", body)
+	else
+		ok = pcall(CreateMacro, name, "INV_MISC_QUESTIONMARK", body, true)
+	end
+	index = GetMacroIndexByName(name) or 0
+	if not ok or index == 0 then return Print("could not make the macro - is your macro list full?") end
+	FindAbilityMacros()
+	if PickupMacro and not CursorBusy() then
+		PickupMacro(index)
+		Print("the macro \"" .. name .. "\" hangs on your cursor: drop it on an action bar.")
+	else
+		Print("the macro \"" .. name .. "\" is in your macro list (/macro).")
+	end
+end
+
+local function RetryCombat()                -- forget what the game refused, and find out again
+	db.combatBlocked, db.stageBlocked = nil, nil
+	swap.combatOff, stage.off, swap.tries, stage.tries = false, false, 0, 0
+	local d = Diag()
+	d.combatSwap, d.stage = nil, nil
+	if not InCombatLockdown() then UpdateKeyList() end
+	Print("I will find out again what the game allows in a fight.")
+	Render()
+	RefreshWindow()
+end
+
+local function MakeSwapMacro()              -- a button: shows the worn shield, a click swaps
+	MakeMacro("AoE Swap", "#showtooltip 17\n" .. CLICK_SWAP)
+end
+
+local function MakeAbilityMacro(spell)      -- the ability as always, and the ready shield with it
+	spell = (spell or ""):match("^%s*(.-)%s*$")
+	if spell == "" then return Print("type the name of the ability first.") end
+	MakeMacro(("AoE " .. spell):sub(1, 16), "#showtooltip " .. spell .. "\n" .. CLICK_AUTO .. "\n/cast " .. spell)
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The tiles and the warning line
+-- ---------------------------------------------------------------------------------------------
+
+local FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+local WHITE = "Interface\\Buttons\\WHITE8x8"
+
+local root = CreateFrame("Frame", "AoEFarmFrame", UIParent)
+root:SetSize(1, 1)
+root:SetFrameStrata("LOW")
+root:SetMovable(true)
+root:SetClampedToScreen(false)
+root:Hide()
+
+local function Text(parent, size, layer)
+	local fs = parent:CreateFontString(nil, layer or "OVERLAY")
+	fs:SetFont(FONT, size, "OUTLINE")
+	fs:SetShadowOffset(0, 0)
+	return fs
+end
+
+local function MakeTile(x, icon)
+	local f = CreateFrame("Frame", nil, root)
+	f:SetSize(TILE, TILE)
+	f:SetPoint("CENTER", root, "CENTER", x, TILE_Y)
+	local edge = f:CreateTexture(nil, "BACKGROUND")
+	edge:SetAllPoints()
+	edge:SetColorTexture(0.03, 0.03, 0.03, 1)
+	f.icon = f:CreateTexture(nil, "ARTWORK")
+	f.icon:SetPoint("TOPLEFT", 1, -1)
+	f.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+	f.icon:SetTexCoord(0.16, 0.84, 0.16, 0.84)
+	f.icon:SetVertexColor(0.6, 0.6, 0.6)
+	if icon then f.icon:SetTexture(icon) end
+	f.text = Text(f, 14)
+	f.text:SetPoint("CENTER", 0, 0)
+	f.corner = Text(f, 10)
+	f.corner:SetPoint("BOTTOMRIGHT", 1, 1)
+	-- a red pulse over the icon (under the number) while the tile needs attention
+	local glow = f:CreateTexture(nil, "ARTWORK", nil, 2)
+	glow:SetAllPoints(f.icon)
+	glow:SetColorTexture(1, 0.1, 0.05, 0.45)
+	glow:Hide()
+	local pulse = glow:CreateAnimationGroup()
+	pulse:SetLooping("BOUNCE")
+	local fade = pulse:CreateAnimation("Alpha")
+	fade:SetFromAlpha(1)
+	fade:SetToAlpha(0.1)
+	fade:SetDuration(0.5)
+	f.Pulse = function(on)
+		if on and not glow:IsShown() then
+			glow:Show()
+			pulse:Play()
+		elseif not on and glow:IsShown() then
+			pulse:Stop()
+			glow:Hide()
+		end
+	end
+	return f
+end
+
+local shieldTile = MakeTile(SHIELD_X)
+local bagTile = MakeTile(BAG_X, "Interface\\Icons\\INV_Misc_Bag_08")
+local goldTile = MakeTile(GOLD_X, "Interface\\Icons\\INV_Misc_Coin_01")
+
+local barBack = CreateFrame("Frame", nil, root)
+barBack:SetSize(TILE, 4)
+barBack:SetPoint("CENTER", shieldTile, "CENTER", 0, BAR_DY)
+local barEdge = barBack:CreateTexture(nil, "BACKGROUND")
+barEdge:SetAllPoints()
+barEdge:SetColorTexture(0.03, 0.03, 0.03, 1)
+local bar = CreateFrame("StatusBar", nil, barBack)
+bar:SetPoint("TOPLEFT", 1, -1)
+bar:SetPoint("BOTTOMRIGHT", -1, 1)
+bar:SetStatusBarTexture(WHITE)
+bar:SetMinMaxValues(0, 1)
+
+local alert = Text(root, 14)
+alert:SetPoint("CENTER", root, "CENTER", 0, ALERT_Y)
+alert:SetTextColor(1, 0.12, 0.06)
+
+local mover = CreateFrame("Frame", nil, root)
+mover:SetPoint("TOPLEFT", root, "CENTER", GOLD_X - TILE / 2 - 3, TILE_Y + TILE / 2 + 3)
+mover:SetPoint("BOTTOMRIGHT", root, "CENTER", SHIELD_X + TILE / 2 + 3, TILE_Y - TILE / 2 - 9)
+mover:SetFrameLevel(root:GetFrameLevel() + 20)
+mover:EnableMouse(true)
+mover:RegisterForDrag("LeftButton")
+local moverTint = mover:CreateTexture(nil, "OVERLAY")
+moverTint:SetAllPoints()
+moverTint:SetColorTexture(0.2, 0.8, 1, 0.35)
+local moverText = Text(mover, 11)
+moverText:SetPoint("CENTER")
+moverText:SetText("drag me")
+mover:Hide()
+
+local function PlaceRoot()
+	root:ClearAllPoints()
+	root:SetPoint("CENTER", UIParent, "CENTER", db.x or 0, db.y or 0)
+end
+
+mover:SetScript("OnDragStart", function() root:StartMoving() end)
+mover:SetScript("OnDragStop", function()
+	root:StopMovingOrSizing()
+	local x, y = root:GetCenter()
+	local ux, uy = UIParent:GetCenter()
+	if x and ux then
+		db.x, db.y = floor(x - ux + 0.5), floor(y - uy + 0.5)
+	end
+	PlaceRoot()
+end)
+
+-- Reset dungeon: a button beside the tiles, for a minute after walking out of a dungeon.
+-- One click resets, without a question. It never shows inside, to a ghost, or to someone who
+-- is in a group without leading it.
+local RESET_W = 124
+local resetButton = CreateFrame("Button", nil, UIParent)
+resetButton:SetSize(RESET_W, TILE)
+resetButton:SetPoint("RIGHT", root, "CENTER", GOLD_X - TILE / 2 - 5, TILE_Y)
+resetButton:SetFrameStrata("MEDIUM")
+resetButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+resetButton:Hide()
+do
+	local edge = resetButton:CreateTexture(nil, "BACKGROUND")
+	edge:SetAllPoints()
+	edge:SetColorTexture(0.03, 0.03, 0.03, 1)
+	local fill = resetButton:CreateTexture(nil, "BORDER")
+	fill:SetPoint("TOPLEFT", 1, -1)
+	fill:SetPoint("BOTTOMRIGHT", -1, 1)
+	fill:SetColorTexture(0.085, 0.095, 0.125, 1)
+	resetButton.fill = fill
+	local label = Text(resetButton, 12)
+	label:SetPoint("CENTER", 0, 2)
+	label:SetText("RESET DUNGEON")
+	label:SetTextColor(0.05, 0.82, 0.62)
+	local time = resetButton:CreateTexture(nil, "ARTWORK")      -- runs out with the minute
+	time:SetColorTexture(0.05, 0.82, 0.62, 1)
+	time:SetHeight(2)
+	time:SetPoint("BOTTOMLEFT", 1, 1)
+	resetButton.time = time
+end
+local resetUntil = 0
+
+local function HideReset()
+	resetButton:Hide()
+end
+
+local function CanReset()
+	if UnitIsDeadOrGhost("player") then return false end
+	if IsInGroup and IsInGroup() and not UnitIsGroupLeader("player") then return false end
+	return true
+end
+
+local function ResetDungeon()
+	HideReset()
+	if IsInInstance and IsInInstance() then return Print("that only works outside the dungeon.") end
+	if not CanReset() then return Print("only the leader of the group can reset, and not as a ghost.") end
+	ResetInstances()                 -- the game says in chat what was reset
+end
+
+local function TrackDungeon(firstLogin)     -- entering the world: walked out of a dungeon?
+	local inside, kind = IsInInstance()
+	local dungeon = (inside and (kind == "party" or kind == "raid")) and true or false
+	if dungeon then
+		HideReset()
+	elseif cdb.inDungeon and not firstLogin and db.enabled and db.showReset and CanReset() then
+		resetUntil = GetTime() + RESET_SECONDS
+		resetButton:Show()
+	end
+	cdb.inDungeon = dungeon or nil
+end
+
+resetButton:SetScript("OnClick", function(_, mouse)
+	if mouse == "RightButton" then HideReset() else Safe(ResetDungeon) end
+end)
+resetButton:SetScript("OnUpdate", function()
+	local left = resetUntil - GetTime()
+	if left <= 0 then return HideReset() end
+	resetButton.time:SetWidth(max(1, (RESET_W - 2) * left / RESET_SECONDS))
+end)
+resetButton:SetScript("OnEnter", function()
+	resetButton.fill:SetColorTexture(0.13, 0.15, 0.19, 1)
+	if GameTooltip then
+		GameTooltip:SetOwner(resetButton, "ANCHOR_TOP")
+		GameTooltip:AddLine("Reset dungeon")
+		GameTooltip:AddLine("Click: reset your dungeons now, without a question.", 1, 1, 1)
+		GameTooltip:AddLine("Right-click: not this time.", 1, 1, 1)
+		GameTooltip:Show()
+	end
+end)
+resetButton:SetScript("OnLeave", function()
+	resetButton.fill:SetColorTexture(0.085, 0.095, 0.125, 1)
+	if GameTooltip then GameTooltip:Hide() end
+end)
+
+local function AlertText()
+	local w = S.worn
+	if db.warnShield and w.isShield and w.cur then
+		local target = Wanted(false)
+		local refused = inCombat and DirectOff()
+		if target and (not db.autoSwap or refused or swap.tries >= 6) then
+			local key = SwapKey()
+			if key then return "SWAP SHIELD - " .. key end
+			if refused and hasAbilityMacro and Staged() then return "SWAP SHIELD - YOUR MACRO" end
+			return "SWAP SHIELD - PICK A KEY: /AOE"
+		end
+		if not target and IsLow(w) then
+			return w.cur == 0 and "SHIELD BROKEN - REPAIR" or "LAST SHIELD - REPAIR"
+		end
+		local cost = PullWear()
+		if not inCombat and cost > 0 and max(w.cur, S.spares[1] and S.spares[1].cur or 0) < cost then
+			return "SHIELDS LOW - REPAIR"       -- no shield left that lasts a fight like the last ones
+		end
+	end
+	if db.warnWeapon and S.weaponLow then return "WEAPON NEARLY BROKEN" end
+	if db.warnBags and S.free == 0 then return "BAGS FULL" end
+	if db.warnAttack and inCombat and not attacking and GetTime() - attackStopped >= ATTACK_GRACE
+		and not UnitIsDeadOrGhost("player") then
+		return "NOT ATTACKING"
+	end
+	return nil
+end
+
+local lastAlert, lastSound = nil, -10
+local function ShowAlert()
+	local text = AlertText()
+	alert:SetText(text or "")
+	if text ~= lastAlert then
+		lastAlert = text
+		if text and db.sound and PlaySound and text:find("SHIELD", 1, true) and GetTime() - lastSound > 3 then
+			lastSound = GetTime()
+			pcall(PlaySound, SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959, "Master")
+		end
+	end
+end
+
+local function RenderGold()
+	local rate = Rate()
+	if not rate then
+		goldTile.text:SetText("-")
+		goldTile.text:SetTextColor(0.7, 0.7, 0.7)
+		return
+	end
+	local gold = rate / 10000
+	if gold <= -1 then
+		goldTile.text:SetText(format("%d", math.ceil(gold)))
+		goldTile.text:SetTextColor(1, 0.15, 0.1)
+	elseif gold >= 1000 then
+		goldTile.text:SetText(format("%.1fk", gold / 1000))
+		goldTile.text:SetTextColor(1, 0.82, 0)
+	elseif gold >= 1 then
+		goldTile.text:SetText(format("%d", floor(gold)))
+		goldTile.text:SetTextColor(1, 0.82, 0)
+	else
+		goldTile.text:SetText(format("%ds", floor(max(0, rate / 100))))
+		goldTile.text:SetTextColor(0.78, 0.78, 0.81)
+	end
+end
+
+Render = function()
+	local w = S.worn
+	local show = db.enabled and (w.isShield or db.always or not db.locked)
+	root:SetShown(show and true or false)
+	mover:SetShown(not db.locked)
+	if not show then return end
+
+	-- The tiles that are switched on, from the right; a tile that is off leaves no gap.
+	local x = SHIELD_X
+	for i = 1, 3 do
+		local tile = i == 1 and shieldTile or i == 2 and bagTile or goldTile
+		local on = (i == 1 and db.showShield) or (i == 2 and db.showBags) or (i == 3 and db.showGold) or false
+		tile:SetShown(on)
+		if on then
+			if tile.x ~= x then
+				tile.x = x
+				tile:ClearAllPoints()
+				tile:SetPoint("CENTER", root, "CENTER", x, TILE_Y)
+			end
+			x = x - (TILE + 1)
+		end
+	end
+
+	if w.isShield and w.cur and w.max then
+		local r, g, b = Level(w.cur, w.max)
+		shieldTile.icon:SetTexture(w.icon)
+		shieldTile.icon:SetDesaturated(w.cur == 0)
+		shieldTile.text:SetText(Percent(w.cur, w.max))
+		shieldTile.text:SetTextColor(r, g, b)
+		local fresh = 0
+		for _, sp in ipairs(S.spares) do
+			if not IsLow(sp) then fresh = fresh + 1 end
+		end
+		shieldTile.corner:SetText("+" .. fresh)
+		if fresh > 0 then shieldTile.corner:SetTextColor(1, 1, 1) else shieldTile.corner:SetTextColor(1, 0.15, 0.1) end
+		bar:SetMinMaxValues(0, w.max)
+		bar:SetValue(w.cur)
+		bar:SetStatusBarColor(r, g, b)
+		barBack:SetShown(db.showShield)
+		shieldTile.Pulse(IsLow(w))
+	else
+		shieldTile.icon:SetTexture("Interface\\Icons\\INV_Shield_04")
+		shieldTile.icon:SetDesaturated(true)
+		shieldTile.text:SetText("")
+		shieldTile.corner:SetText("")
+		shieldTile.Pulse(false)
+		barBack:Hide()
+	end
+
+	bagTile.text:SetText(S.free)
+	if S.free <= 2 then bagTile.text:SetTextColor(1, 0.15, 0.1)
+	elseif S.free <= 5 then bagTile.text:SetTextColor(1, 0.82, 0)
+	else bagTile.text:SetTextColor(1, 1, 1) end
+	bagTile.Pulse(S.free == 0)
+
+	RenderGold()
+	ShowAlert()
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Bag marks: a red frame and a rank on the cheapest stacks
+-- ---------------------------------------------------------------------------------------------
+
+local marks = setmetatable({}, { __mode = "k" })   -- item button -> our overlay (nothing is written onto the button)
+
+local function GetMark(button)
+	local m = marks[button]
+	if m then return m end
+	m = CreateFrame("Frame", nil, button)
+	m:SetAllPoints(button)
+	m:SetFrameLevel(button:GetFrameLevel() + 6)
+	for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+		local t = m:CreateTexture(nil, "OVERLAY")
+		t:SetColorTexture(1, 0.15, 0.1, 1)
+		if side == "TOP" or side == "BOTTOM" then
+			t:SetPoint(side .. "LEFT"); t:SetPoint(side .. "RIGHT"); t:SetHeight(2)
+		else
+			t:SetPoint("TOP" .. side); t:SetPoint("BOTTOM" .. side); t:SetWidth(2)
+		end
+	end
+	m.rank = Text(m, 12)
+	m.rank:SetPoint("TOPLEFT", 3, -3)
+	m.rank:SetTextColor(1, 0.3, 0.2)
+	marks[button] = m
+	return m
+end
+
+local function WalkButtons(frame, depth, fn)
+	local kids = { frame:GetChildren() }
+	for i = 1, #kids do
+		local k = kids[i]
+		if not (k.IsForbidden and k:IsForbidden()) then
+			if k:IsObjectType("ItemButton") or (k.GetBagID and k:IsObjectType("Button")) then
+				fn(k)
+			elseif depth < 6 and k:IsShown() then
+				WalkButtons(k, depth + 1, fn)
+			end
+		end
+	end
+end
+
+local rankAt = {}
+local function MarkButton(button)
+	if not button:IsVisible() then return end
+	local parent = button:GetParent()
+	local bag = (button.GetBagID and button:GetBagID()) or (parent and parent:GetID())
+	local rank = bag and rankAt[bag * 1000 + button:GetID()]
+	if rank then
+		local m = GetMark(button)
+		m.rank:SetText(rank)
+		m:Show()
+	end
+end
+
+MarkBags = function()
+	for _, m in pairs(marks) do m:Hide() end
+	if not (db and db.enabled and db.markCheap) then return end
+	for k in pairs(rankAt) do rankAt[k] = nil end
+	for i, item in ipairs(S.cheap) do rankAt[item.bag * 1000 + item.slot] = i end
+	if not next(rankAt) then return end
+	local function Root(frame)
+		if frame and frame.IsVisible and frame:IsVisible() then WalkButtons(frame, 1, MarkButton) end
+	end
+	Root(_G.EUI_MainBagFrame)
+	Root(_G.EUI_ReagentBagFrame)
+	Root(_G.ContainerFrameCombinedBags)
+	for i = 1, 13 do Root(_G["ContainerFrame" .. i]) end
+end
+
+local markQueued
+local function MarkSoon()
+	if markQueued then return end
+	markQueued = true
+	C_Timer.After(0.05, function()
+		markQueued = false
+		Safe(MarkBags)
+	end)
+end
+
+local function HookBags()
+	local eui = _G.EUI_MainBagFrame
+	if eui then
+		if type(eui.RefreshInventory) == "function" then pcall(hooksecurefunc, eui, "RefreshInventory", MarkSoon) end
+		if eui.HookScript then pcall(eui.HookScript, eui, "OnShow", MarkSoon) end
+	end
+	if type(ContainerFrame_Update) == "function" then pcall(hooksecurefunc, "ContainerFrame_Update", MarkSoon) end
+	if EventRegistry and EventRegistry.RegisterCallback then
+		pcall(EventRegistry.RegisterCallback, EventRegistry, "ContainerFrame.OpenBag", MarkSoon, root)
+	end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The window: an overview of the session, and the settings
+-- ---------------------------------------------------------------------------------------------
+
+local window
+local AR, AG, AB = 0.05, 0.82, 0.62            -- the accent colour
+local WIN_W, PAD, HEAD_H, TABS_H = 440, 12, 40, 28
+local INNER = WIN_W - 2 * PAD
+local COL_W = (INNER - 40) / 2                 -- two columns inside a card
+local MAX_SHIELD_ROWS, MAX_CHEAP_ROWS = 5, 8
+local ICON = "Interface\\Icons\\INV_Shield_04"
+local SetEnabledFromBox                        -- defined with the on/off switch, further down
+
+local function Fill(frame, layer, r, g, b, a)
+	local t = frame:CreateTexture(nil, layer)
+	t:SetAllPoints()
+	t:SetColorTexture(r, g, b, a or 1)
+	return t
+end
+
+local function Outline(frame, r, g, b, a)
+	local edges = {}
+	for i, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+		local t = frame:CreateTexture(nil, "BORDER")
+		t:SetColorTexture(r, g, b, a or 1)
+		if i <= 2 then
+			t:SetPoint(side .. "LEFT"); t:SetPoint(side .. "RIGHT"); t:SetHeight(1)
+		else
+			t:SetPoint("TOP" .. side); t:SetPoint("BOTTOM" .. side); t:SetWidth(1)
+		end
+		edges[i] = t
+	end
+	return edges
+end
+
+local function Tint(edges, r, g, b)
+	for i = 1, 4 do edges[i]:SetColorTexture(r, g, b, 1) end
+end
+
+local function WText(parent, size, r, g, b)    -- window text: no outline, a soft shadow
+	local fs = parent:CreateFontString(nil, "OVERLAY")
+	fs:SetFont(FONT, size, "")
+	fs:SetShadowOffset(1, -1)
+	fs:SetShadowColor(0, 0, 0, 0.9)
+	fs:SetTextColor(r or 0.92, g or 0.93, b or 0.95)
+	fs:SetJustifyH("LEFT")
+	return fs
+end
+
+local function OneLine(fs, width)
+	fs:SetWidth(width)
+	fs:SetWordWrap(false)
+	return fs
+end
+
+local function Click()
+	if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then
+		pcall(PlaySound, SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+	end
+end
+
+local function Card(parent, title)
+	local c = CreateFrame("Frame", nil, parent)
+	c:SetWidth(INNER)
+	Fill(c, "BACKGROUND", 0.085, 0.095, 0.125, 1)
+	Outline(c, 0.16, 0.18, 0.23, 1)
+	local stripe = c:CreateTexture(nil, "ARTWORK")
+	stripe:SetColorTexture(AR, AG, AB, 1)
+	stripe:SetSize(2, 10)
+	stripe:SetPoint("TOPLEFT", 10, -10)
+	c.title = WText(c, 10, 0.62, 0.66, 0.72)
+	c.title:SetPoint("LEFT", stripe, "RIGHT", 6, 0)
+	c.title:SetText(title)
+	return c
+end
+
+local function FlatButton(parent, label, width, onClick)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(width, 20)
+	Fill(b, "BACKGROUND", 0.13, 0.15, 0.19, 1)
+	local edges = Outline(b, 0.24, 0.27, 0.33, 1)
+	b.label = WText(b, 11)
+	b.label:SetPoint("CENTER", 0, 0)
+	b.label:SetText(label)
+	b:SetScript("OnEnter", function() Tint(edges, AR, AG, AB); b.label:SetTextColor(AR, AG, AB) end)
+	b:SetScript("OnLeave", function() Tint(edges, 0.24, 0.27, 0.33); b.label:SetTextColor(0.92, 0.93, 0.95) end)
+	b:SetScript("OnClick", function() Click(); Safe(onClick) end)
+	return b
+end
+
+-- A switch: label on the left, a sliding knob on the right.
+local function Toggle(parent, label, key, onChange, width)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(width, 22)
+	b.label = WText(b, 12)
+	b.label:SetPoint("LEFT", 0, 0)
+	b.label:SetText(label)
+	local track = b:CreateTexture(nil, "BACKGROUND")
+	track:SetSize(30, 14)
+	track:SetPoint("RIGHT", 0, 0)
+	local knob = b:CreateTexture(nil, "ARTWORK")
+	knob:SetSize(10, 10)
+	local hover = false
+	b.Refresh = function()
+		local on = db[key] and true or false
+		knob:ClearAllPoints()
+		if on then
+			knob:SetPoint("RIGHT", track, "RIGHT", -2, 0)
+			knob:SetColorTexture(1, 1, 1, 1)
+			track:SetColorTexture(AR, AG, AB, 1)
+		else
+			knob:SetPoint("LEFT", track, "LEFT", 2, 0)
+			knob:SetColorTexture(0.55, 0.58, 0.64, 1)
+			track:SetColorTexture(0.17, 0.19, 0.24, 1)
+		end
+		if hover then b.label:SetTextColor(1, 1, 1)
+		elseif on then b.label:SetTextColor(0.92, 0.93, 0.95)
+		else b.label:SetTextColor(0.55, 0.58, 0.64) end
+	end
+	b:SetScript("OnEnter", function() hover = true; b.Refresh() end)
+	b:SetScript("OnLeave", function() hover = false; b.Refresh() end)
+	b:SetScript("OnClick", function()
+		db[key] = not db[key]
+		Click()
+		b.Refresh()
+		Safe(function()
+			if onChange then onChange() end
+			Render()
+		end)
+	end)
+	return b
+end
+
+-- A number with - and + beside it.
+local function Stepper(parent, label, key, low, high, onChange, width, unit)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(width, 22)
+	f.label = WText(f, 12)
+	f.label:SetPoint("LEFT", 0, 0)
+	f.label:SetText(label)
+	local function Step(by)
+		db[key] = max(low, min(high, (tonumber(db[key]) or low) + by))
+		f.Refresh()
+		if onChange then onChange() end
+		Render()
+	end
+	local plus = FlatButton(f, "+", 20, function() Step(1) end)
+	plus:SetPoint("RIGHT", 0, 0)
+	f.value = WText(f, 12, AR, AG, AB)
+	f.value:SetWidth(unit and 36 or 28)
+	f.value:SetJustifyH("CENTER")
+	f.value:SetPoint("RIGHT", plus, "LEFT", 0, 0)
+	local minus = FlatButton(f, "-", 20, function() Step(-1) end)
+	minus:SetPoint("RIGHT", f.value, "LEFT", 0, 0)
+	f.Refresh = function() f.value:SetText(tostring(db[key]) .. (unit or "")) end
+	return f
+end
+
+-- A line to type in.
+local function Input(parent, width, text)
+	local e = CreateFrame("EditBox", nil, parent)
+	e:SetSize(width, 20)
+	Fill(e, "BACKGROUND", 0.04, 0.045, 0.06, 1)
+	local edges = Outline(e, 0.24, 0.27, 0.33, 1)
+	e:SetAutoFocus(false)
+	e:SetFont(STANDARD_TEXT_FONT, 11, "")
+	e:SetTextColor(0.92, 0.93, 0.95)
+	e:SetTextInsets(6, 6, 0, 0)
+	e:SetMaxLetters(40)
+	e:SetText(text or "")
+	e:SetScript("OnEscapePressed", function() e:ClearFocus() end)
+	e:SetScript("OnEnterPressed", function() e:ClearFocus() end)
+	e:SetScript("OnEditFocusGained", function() Tint(edges, AR, AG, AB) end)
+	e:SetScript("OnEditFocusLost", function() Tint(edges, 0.24, 0.27, 0.33) end)
+	return e
+end
+
+-- The swap key: shows it; a click, then a key press, sets it. Right-click takes it away.
+local MODIFIER = { LSHIFT = 1, RSHIFT = 1, LCTRL = 1, RCTRL = 1, LALT = 1, RALT = 1, LMETA = 1, RMETA = 1, UNKNOWN = 1 }
+local function KeyPick(parent, width)
+	local b = FlatButton(parent, "", width)
+	local listening = false
+	b.Refresh = function()
+		if listening then
+			b.label:SetText("press a key ...")
+			b.label:SetTextColor(AR, AG, AB)
+		else
+			local key = SwapKey()
+			b.label:SetText(key or "click, then press a key")
+			if key then b.label:SetTextColor(1, 1, 1) else b.label:SetTextColor(1, 0.25, 0.15) end
+		end
+	end
+	b.Stop = function()
+		if not listening then return end
+		listening = false
+		b:EnableKeyboard(false)
+		b.Refresh()
+	end
+	b:EnableKeyboard(false)
+	b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	b:SetScript("OnClick", function(_, mouse)
+		Click()
+		if listening then return b.Stop() end
+		if mouse == "RightButton" then
+			Safe(BindSwapKey, nil)
+			return b.Refresh()
+		end
+		if InCombatLockdown() then return Print("keys cannot be changed in a fight.") end
+		listening = true
+		b:EnableKeyboard(true)
+		b.Refresh()
+	end)
+	b:SetScript("OnKeyDown", function(_, key)
+		if not listening or MODIFIER[key] then return end
+		if key ~= "ESCAPE" then
+			Safe(BindSwapKey, (IsAltKeyDown() and "ALT-" or "") .. (IsControlKeyDown() and "CTRL-" or "")
+				.. (IsShiftKeyDown() and "SHIFT-" or "") .. key)
+		end
+		b.Stop()
+	end)
+	b:SetScript("OnLeave", function() b.Refresh() end)
+	b:SetScript("OnHide", b.Stop)
+	return b
+end
+
+local function DefaultAbility()                -- Consecration, in the client's language
+	local name = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(26573)) or (GetSpellInfo and GetSpellInfo(26573))
+	return type(name) == "string" and name ~= "" and name or "Consecration"
+end
+
+local function Stat(parent, caption)           -- a big number with a small caption under it
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(INNER / 3, 44)
+	f.value = WText(f, 20, 1, 1, 1)
+	f.value:SetPoint("TOP", 0, 0)
+	f.value:SetJustifyH("CENTER")
+	f.caption = WText(f, 10, 0.55, 0.58, 0.64)
+	f.caption:SetPoint("TOP", f.value, "BOTTOM", 0, -5)
+	f.caption:SetJustifyH("CENTER")
+	f.caption:SetText(caption)
+	return f
+end
+
+local function SmallIcon(parent, size)
+	local holder = CreateFrame("Frame", nil, parent)
+	holder:SetSize(size, size)
+	Fill(holder, "BACKGROUND", 0, 0, 0, 1)
+	holder.tex = holder:CreateTexture(nil, "ARTWORK")
+	holder.tex:SetPoint("TOPLEFT", 1, -1)
+	holder.tex:SetPoint("BOTTOMRIGHT", -1, 1)
+	holder.tex:SetTexCoord(0.1, 0.9, 0.1, 0.9)
+	return holder
+end
+
+local function ShieldRow(card, index)
+	local row = CreateFrame("Frame", nil, card)
+	row:SetSize(INNER - 20, 24)
+	row:SetPoint("TOPLEFT", 10, -28 - (index - 1) * 24)
+	row.icon = SmallIcon(row, 18)
+	row.icon:SetPoint("LEFT", 0, 0)
+	row.name = OneLine(WText(row, 12), 162)
+	row.name:SetPoint("LEFT", 24, 0)
+	row.tag = WText(row, 9, AR, AG, AB)
+	row.tag:SetPoint("LEFT", 190, 0)
+	local back = CreateFrame("Frame", nil, row)
+	back:SetSize(104, 10)
+	back:SetPoint("LEFT", 230, 0)
+	Fill(back, "BACKGROUND", 0.03, 0.035, 0.05, 1)
+	row.bar = CreateFrame("StatusBar", nil, back)
+	row.bar:SetPoint("TOPLEFT", 1, -1)
+	row.bar:SetPoint("BOTTOMRIGHT", -1, 1)
+	row.bar:SetStatusBarTexture(WHITE)
+	row.value = WText(row, 12)
+	row.value:SetPoint("RIGHT", 0, 0)
+	row.value:SetJustifyH("RIGHT")
+	return row
+end
+
+local function CheapRow(card, index)
+	local row = CreateFrame("Frame", nil, card)
+	row:SetSize(INNER - 20, 20)
+	row:SetPoint("TOPLEFT", 10, -28 - (index - 1) * 20)
+	row.rank = WText(row, 12, 1, 0.3, 0.2)
+	row.rank:SetPoint("LEFT", 0, 0)
+	row.rank:SetText(index)
+	row.icon = SmallIcon(row, 16)
+	row.icon:SetPoint("LEFT", 16, 0)
+	row.name = OneLine(WText(row, 12), 270)
+	row.name:SetPoint("LEFT", 38, 0)
+	row.value = WText(row, 12)
+	row.value:SetPoint("RIGHT", 0, 0)
+	row.value:SetJustifyH("RIGHT")
+	return row
+end
+
+local function Rescan()            -- settings that change what a scan returns
+	local bagsOK = ScanBags()
+	local wornOK = ScanWorn()
+	S.complete = bagsOK and wornOK
+	UpdateKeyList()
+	CheckShield()
+	MarkSoon()
+end
+
+local minimapIcons
+local function ApplyMinimap()
+	if type(db.minimap) ~= "table" then db.minimap = {} end
+	db.minimap.hide = not db.minimapButton or nil
+	if not minimapIcons then return end
+	if db.minimapButton then minimapIcons:Show(ADDON) else minimapIcons:Hide(ADDON) end
+end
+
+local function BuildWindow()
+	local f = CreateFrame("Frame", "AoEFarmWindow", UIParent)
+	f:SetSize(WIN_W, 500)
+	f:SetPoint("CENTER", 0, 60)
+	f:SetFrameStrata("DIALOG")
+	f:SetMovable(true)
+	f:EnableMouse(true)
+	f:RegisterForDrag("LeftButton")
+	f:SetScript("OnDragStart", f.StartMoving)
+	f:SetScript("OnDragStop", f.StopMovingOrSizing)
+	f:SetClampedToScreen(true)
+	Fill(f, "BACKGROUND", 0.05, 0.055, 0.075, 0.97)
+	Outline(f, 0, 0, 0, 1)
+	f.widgets = {}
+	local function Keep(w) f.widgets[#f.widgets + 1] = w; return w end
+
+	-- header: icon, name, the master switch, close
+	local head = CreateFrame("Frame", nil, f)
+	head:SetPoint("TOPLEFT", 1, -1)
+	head:SetPoint("TOPRIGHT", -1, -1)
+	head:SetHeight(HEAD_H)
+	Fill(head, "BACKGROUND", 0.075, 0.085, 0.11, 1)
+	local line = head:CreateTexture(nil, "ARTWORK")
+	line:SetColorTexture(AR, AG, AB, 1)
+	line:SetHeight(2)
+	line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT")
+	local icon = SmallIcon(head, 24)
+	icon:SetPoint("LEFT", 10, 1)
+	icon.tex:SetTexture(ICON)
+	local title = WText(head, 16, 1, 1, 1)
+	title:SetPoint("LEFT", icon, "RIGHT", 9, 0)
+	title:SetText("AoE Farm")
+	local version = WText(head, 10, 0.45, 0.48, 0.54)
+	version:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 6, 1)
+	version:SetText(VERSION)
+	local close = FlatButton(head, "x", 22, function() f:Hide() end)
+	close:SetPoint("RIGHT", -9, 1)
+	local master = Keep(Toggle(head, "", "enabled", SetEnabledFromBox, 78))
+	master:SetPoint("RIGHT", close, "LEFT", -12, 0)
+	local masterRefresh = master.Refresh
+	master.Refresh = function()
+		master.label:SetText(db.enabled and "ON" or "OFF")
+		masterRefresh()
+		if db.enabled then master.label:SetTextColor(AR, AG, AB) else master.label:SetTextColor(1, 0.25, 0.15) end
+	end
+
+	-- tabs
+	local pages, tabs = {}, {}
+	local function ShowPage(which)
+		f.page = which
+		for name, page in pairs(pages) do page:SetShown(name == which) end
+		for name, tab in pairs(tabs) do
+			tab.under:SetShown(name == which)
+			if name == which then tab.label:SetTextColor(1, 1, 1) else tab.label:SetTextColor(0.5, 0.53, 0.59) end
+		end
+		Safe(RefreshWindow)
+	end
+	local function Tab(name, label, x)
+		local t = CreateFrame("Button", nil, f)
+		t:SetSize(90, TABS_H)
+		t:SetPoint("TOPLEFT", x, -HEAD_H - 1)
+		t.label = WText(t, 12)
+		t.label:SetPoint("CENTER", 0, 0)
+		t.label:SetText(label)
+		t.under = t:CreateTexture(nil, "ARTWORK")
+		t.under:SetColorTexture(AR, AG, AB, 1)
+		t.under:SetHeight(2)
+		t.under:SetPoint("BOTTOMLEFT", 10, 2); t.under:SetPoint("BOTTOMRIGHT", -10, 2)
+		t:SetScript("OnClick", function() Click(); ShowPage(name) end)
+		t:SetScript("OnEnter", function() t.label:SetTextColor(1, 1, 1) end)
+		t:SetScript("OnLeave", function()
+			if f.page ~= name then t.label:SetTextColor(0.5, 0.53, 0.59) end
+		end)
+		tabs[name] = t
+		local page = CreateFrame("Frame", nil, f)
+		page:SetPoint("TOPLEFT", PAD, -HEAD_H - TABS_H - 8)
+		page:SetSize(INNER, 10)
+		pages[name] = page
+		return page
+	end
+	local overview = Tab("overview", "Overview", PAD - 10)
+	local settings = Tab("settings", "Settings", PAD + 80)
+
+	-- overview: the session
+	local sc = Card(overview, "SESSION")
+	sc:SetHeight(104)
+	sc:SetPoint("TOPLEFT", 0, 0)
+	local newSession = FlatButton(sc, "New session", 92, function() StartSession(); RefreshWindow(); Render() end)
+	newSession:SetPoint("TOPRIGHT", -8, -6)
+	f.rate = Stat(sc, "PER HOUR")
+	f.rate:SetPoint("TOPLEFT", 0, -34)
+	f.earned = Stat(sc, "EARNED")
+	f.earned:SetPoint("TOPLEFT", INNER / 3, -34)
+	f.time = Stat(sc, "TIME")
+	f.time:SetPoint("TOPLEFT", INNER / 3 * 2, -34)
+	f.sub = OneLine(WText(sc, 11, 0.55, 0.58, 0.64), INNER - 20)
+	f.sub:SetPoint("BOTTOMLEFT", 10, 8)
+
+	-- overview: the shields
+	local hc = Card(overview, "SHIELDS")
+	hc:SetPoint("TOPLEFT", sc, "BOTTOMLEFT", 0, -8)
+	local swapNow = FlatButton(hc, "Swap now", 92, SwapNow)
+	swapNow:SetPoint("TOPRIGHT", -8, -6)
+	f.shieldRows = {}
+	for i = 1, MAX_SHIELD_ROWS do f.shieldRows[i] = ShieldRow(hc, i) end
+	f.shieldNote = WText(hc, 11, 0.55, 0.58, 0.64)
+	f.shieldNote:SetWidth(INNER - 20)
+	f.shieldNote:SetJustifyV("TOP")
+	f.shieldNote:SetSpacing(3)
+	f.shieldCard = hc
+
+	-- overview: what to throw away first
+	local cc = Card(overview, "CHEAPEST IN THE BAGS")
+	cc:SetPoint("TOPLEFT", hc, "BOTTOMLEFT", 0, -8)
+	local hint = WText(cc, 10, 0.45, 0.48, 0.54)
+	hint:SetPoint("TOPRIGHT", -10, -10)
+	hint:SetText("drop these first when the bags are full")
+	f.cheapRows = {}
+	for i = 1, MAX_CHEAP_ROWS do f.cheapRows[i] = CheapRow(cc, i) end
+	f.cheapNone = WText(cc, 12, 0.55, 0.58, 0.64)
+	f.cheapNone:SetPoint("TOPLEFT", 10, -30)
+	f.cheapNone:SetText("Nothing with a vendor price.")
+	f.cheapCard = cc
+
+	-- settings
+	local L, R = 10, 10 + COL_W + 20
+	local function Rows(card, n) card:SetHeight(28 + n * 24 + 8) end
+	local function At(widget, card, x, row)
+		widget:SetPoint("TOPLEFT", card, "TOPLEFT", x, -28 - (row - 1) * 24)
+		return Keep(widget)
+	end
+
+	local tiles = Card(settings, "TILES")
+	tiles:SetPoint("TOPLEFT", 0, 0)
+	Rows(tiles, 3)
+	At(Toggle(tiles, "Shield durability", "showShield", nil, COL_W), tiles, L, 1)
+	At(Toggle(tiles, "Free bag slots", "showBags", nil, COL_W), tiles, R, 1)
+	At(Toggle(tiles, "Gold per hour", "showGold", nil, COL_W), tiles, L, 2)
+	At(Toggle(tiles, "Show without a shield on", "always", nil, COL_W), tiles, R, 2)
+	At(Toggle(tiles, "Locked (switch off to drag)", "locked", nil, COL_W), tiles, L, 3)
+	local resetPos = FlatButton(tiles, "Reset position", 110, function() db.x, db.y = 0, 0; PlaceRoot() end)
+	resetPos:SetPoint("TOPLEFT", tiles, "TOPLEFT", R, -28 - 2 * 24 - 1)
+
+	local shield = Card(settings, "SHIELD SWAP")
+	shield:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -8)
+	Rows(shield, 3)
+	At(Toggle(shield, "Put on the freshest shield by itself", "autoSwap", CheckShield, INNER - 20), shield, L, 1)
+	At(Stepper(shield, "... when the worn one is down to", "swapPct", 1, 30, Rescan, INNER - 20, "%"), shield, L, 2)
+	At(Toggle(shield, "... and between fights, whenever a fresher one is in the bags", "freshBetween", CheckShield, INNER - 20), shield, L, 3)
+
+	-- what a fight needs: the game may refuse an addon there, a key press of the player it allows
+	local fight = Card(settings, "IN THE MIDDLE OF A FIGHT")
+	fight:SetPoint("TOPLEFT", shield, "BOTTOMLEFT", 0, -8)
+	fight:SetHeight(28 + 4 * 24 + 70)
+	local function Label(text, row)
+		local t = WText(fight, 12, 0.92, 0.93, 0.95)
+		t:SetPoint("TOPLEFT", fight, "TOPLEFT", L, -28 - (row - 1) * 24 - 4)
+		t:SetText(text)
+	end
+	local function Right(widget, row)
+		widget:SetPoint("TOPRIGHT", fight, "TOPRIGHT", -10, -28 - (row - 1) * 24 - 1)
+		return widget
+	end
+	Label("Swap key - one press puts the fresh shield on", 1)
+	f.keyPick = Keep(Right(KeyPick(fight, 150), 1))
+	At(Toggle(fight, "Lay the fresh shield ready for that press", "stage", Rescan, INNER - 20), fight, L, 2)
+	Label("Swap with an ability", 3)
+	local make = Right(FlatButton(fight, "Make macro", 84, function() MakeAbilityMacro(f.ability:GetText()) end), 3)
+	f.ability = Input(fight, 150, DefaultAbility())
+	f.ability:SetPoint("RIGHT", make, "LEFT", -6, 0)
+	Label("Swap button for the action bar", 4)
+	Right(FlatButton(fight, "Make macro", 84, MakeSwapMacro), 4)
+	f.fightNote = WText(fight, 11, 0.55, 0.58, 0.64)
+	f.fightNote:SetWidth(INNER - 20 - 94)
+	f.fightNote:SetJustifyH("LEFT")
+	f.fightNote:SetJustifyV("TOP")
+	f.fightNote:SetSpacing(3)
+	f.fightNote:SetPoint("TOPLEFT", fight, "TOPLEFT", L, -28 - 4 * 24 - 8)
+	f.retry = Right(FlatButton(fight, "Test again", 84, RetryCombat), 5)
+	f.retry:SetPoint("TOPRIGHT", fight, "TOPRIGHT", -10, -28 - 4 * 24 - 8)
+	f.StopKeyPick = f.keyPick.Stop
+
+	local bags = Card(settings, "BAGS")
+	bags:SetPoint("TOPLEFT", fight, "BOTTOMLEFT", 0, -8)
+	Rows(bags, 2)
+	At(Toggle(bags, "Mark the cheapest stacks in the bags", "markCheap", MarkSoon, INNER - 20), bags, L, 1)
+	At(Stepper(bags, "How many stacks to mark", "markCount", 1, MAX_CHEAP_ROWS, Rescan, INNER - 20), bags, L, 2)
+
+	local warn = Card(settings, "WARNINGS")
+	warn:SetPoint("TOPLEFT", bags, "BOTTOMLEFT", 0, -8)
+	Rows(warn, 3)
+	At(Toggle(warn, "Sound with a shield warning", "sound", nil, COL_W), warn, L, 3)
+	At(Toggle(warn, "Shield worn out", "warnShield", nil, COL_W), warn, L, 1)
+	At(Toggle(warn, "Weapon nearly broken", "warnWeapon", nil, COL_W), warn, R, 1)
+	At(Toggle(warn, "Bags full", "warnBags", nil, COL_W), warn, L, 2)
+	At(Toggle(warn, "Not attacking in a fight", "warnAttack", nil, COL_W), warn, R, 2)
+
+	local general = Card(settings, "GENERAL")
+	general:SetPoint("TOPLEFT", warn, "BOTTOMLEFT", 0, -8)
+	Rows(general, 2)
+	At(Toggle(general, "Minimap button", "minimapButton", ApplyMinimap, COL_W), general, L, 1)
+	At(Toggle(general, "Show \"Reset dungeon\" for a minute when you leave a dungeon", "showReset", nil, INNER - 20), general, L, 2)
+	local slash = WText(general, 11, 0.45, 0.48, 0.54)
+	slash:SetPoint("TOPLEFT", general, "TOPLEFT", R, -32)
+	slash:SetText("/aoe   /aoe on   /aoe off")
+	f.settingsHeight = tiles:GetHeight() + shield:GetHeight() + fight:GetHeight() + bags:GetHeight() + warn:GetHeight() + general:GetHeight() + 5 * 8
+
+	f.RefreshWidgets = function()
+		for _, w in ipairs(f.widgets) do w.Refresh() end
+	end
+	f:SetScript("OnShow", function()
+		f.RefreshWidgets()
+		Safe(RefreshWindow)
+	end)
+	f:Hide()
+	if UISpecialFrames then table.insert(UISpecialFrames, "AoEFarmWindow") end
+	f.ShowPage = ShowPage
+	window = f
+	ShowPage("overview")
+	return f
+end
+
+RefreshWindow = function()
+	local f = window
+	if not (f and f:IsShown()) then return end
+	local chrome = HEAD_H + TABS_H + 8 + PAD
+	if f.page == "settings" then
+		local text
+		if DirectOff() then
+			if db.stage and not StageOff() then
+				text = "The game does not let an addon put a shield on in a fight. AoE Farm lays the fresh one ready, SWAP SHIELD shows, and your swap key or an ability macro puts it on."
+			else
+				text = "The game does not let an addon put a shield on in a fight. Your swap key puts on the next of the shields that were in the bags when the fight began."
+			end
+		elseif db.diag and db.diag.combatSwap and db.diag.combatSwap.ok then
+			text = "The game lets AoE Farm change shields in a fight by itself. Key and macros are only a spare."
+		else
+			text = "Not needed in a fight yet. If the game refuses the automatic change there, your swap key or an ability macro does it - so pick a key now."
+		end
+		f.fightNote:SetText(text)
+		f.retry:SetShown(DirectOff() or StageOff())
+		f:SetHeight(chrome + (tonumber(f.settingsHeight) or 440))
+		return
+	end
+
+	-- the session
+	local s = cdb.session
+	if not db.enabled then
+		f.rate.value:SetText("off"); f.earned.value:SetText("-"); f.time.value:SetText("-")
+		f.rate.value:SetTextColor(1, 0.25, 0.15)
+		f.sub:SetText("AoE Farm is switched off: nothing is shown, swapped, marked or counted.")
+	else
+		f.rate.value:SetTextColor(1, 1, 1)
+		local line = format("%d bag slots free   -   loot worth %s at a vendor", S.free, Money(S.bagValue, true))
+		if s and s.base and s.now then
+			local elapsed = time() - s.start
+			f.rate.value:SetText(Money(Rate() or 0, true))
+			local recent = RecentRate()
+			if recent then line = "Last 10 min: " .. Money(recent, true) .. " per hour   -   " .. line end
+			f.earned.value:SetText(Money(s.now - s.base, true))
+			f.time.value:SetText(Clock(elapsed))
+			local level = Plain(UnitLevel("player"))
+			local cap = GetMaxPlayerLevel and Plain(GetMaxPlayerLevel())
+			if (s.xp or 0) > 0 and not (level and cap and level >= cap) then
+				line = line .. format("   -   %dk XP per hour", floor(s.xp / max(60, elapsed) * 3.6))
+			end
+		else
+			f.rate.value:SetText("-"); f.earned.value:SetText("-"); f.time.value:SetText("-")
+			line = "Starts with your first fight.   " .. line
+		end
+		f.sub:SetText(line)
+	end
+
+	-- the shields: the worn one first, then the bags, freshest first
+	local w = S.worn
+	local n = 0
+	local function Row(link, icon, cur, maxv, worn)
+		n = n + 1
+		local row = f.shieldRows[n]
+		row.icon.tex:SetTexture(icon or ICON)
+		row.name:SetText(link or "?")
+		row.tag:SetText(worn and "WORN" or "")
+		local r, g, b = Level(cur, maxv)
+		row.bar:SetMinMaxValues(0, maxv > 0 and maxv or 1)
+		row.bar:SetValue(cur)
+		row.bar:SetStatusBarColor(r, g, b)
+		row.value:SetText(format("%d / %d", cur, maxv))
+		row.value:SetTextColor(r, g, b)
+		row:Show()
+	end
+	if w.isShield and w.cur then Row(w.link, w.icon, w.cur, w.max or 0, true) end
+	for _, sp in ipairs(S.spares) do
+		if n >= MAX_SHIELD_ROWS then break end
+		Row(sp.link, sp.icon, sp.cur, sp.max, false)
+	end
+	for i = n + 1, MAX_SHIELD_ROWS do f.shieldRows[i]:Hide() end
+	local note
+	if n == 0 then
+		note = "No shield worn and none in the bags."
+	elseif DirectOff() then
+		local key = SwapKey()
+		local press = key and ("|cffffffff" .. key .. "|r") or "your swap key (|cffff4026pick one in Settings|r)"
+		if db.stage and not StageOff() then
+			note = "In a fight the fresh shield is laid ready and " .. press .. " puts it on."
+		else
+			note = "In a fight " .. press .. " puts the next shield on."
+		end
+	elseif db.diag and db.diag.combatSwap and db.diag.combatSwap.ok then
+		note = "Changes shields by itself, in a fight as well."
+	else
+		note = "Changes shields by itself." .. (SwapKey() and "" or "  For the middle of a fight, |cffff4026pick a swap key in Settings|r.")
+	end
+	local cost = PullWear()
+	if n > 0 and cost > 0 then note = format("A fight costs a shield up to %d durability.  ", cost) .. note end
+	local more = #S.spares + ((w.isShield and w.cur) and 1 or 0) - n
+	if more > 0 then note = format("... and %d more in the bags.  ", more) .. note end
+	f.shieldNote:ClearAllPoints()
+	f.shieldNote:SetPoint("TOPLEFT", f.shieldCard, "TOPLEFT", 10, -28 - n * 24 - 4)
+	f.shieldNote:SetText(note)
+	local shieldH = 28 + n * 24 + 4 + 32 + 6
+	f.shieldCard:SetHeight(shieldH)
+
+	-- the cheapest stacks
+	local m = 0
+	for i, item in ipairs(S.cheap) do
+		if i > MAX_CHEAP_ROWS then break end
+		m = i
+		local row = f.cheapRows[i]
+		row.icon.tex:SetTexture(item.icon)
+		row.name:SetText((item.link or "?") .. (item.count > 1 and ("  x" .. item.count) or ""))
+		row.value:SetText(Money(item.value))
+		row:Show()
+	end
+	for i = m + 1, MAX_CHEAP_ROWS do f.cheapRows[i]:Hide() end
+	f.cheapNone:SetShown(m == 0)
+	local cheapH = 28 + max(1, m) * 20 + 8
+	f.cheapCard:SetHeight(cheapH)
+
+	f:SetHeight(chrome + 104 + 8 + shieldH + 8 + cheapH)
+end
+
+local function ToggleWindow()
+	if not window then BuildWindow() end
+	window:SetShown(not window:IsShown())
+end
+
+-- The minimap button (through the libraries other addons bring along; without them, no button).
+local function SetupMinimap()
+	local broker = LibStub and LibStub("LibDataBroker-1.1", true)
+	local icons = broker and LibStub("LibDBIcon-1.0", true)
+	if not icons then return end
+	if type(db.minimap) ~= "table" then db.minimap = {} end
+	db.minimap.hide = not db.minimapButton or nil
+	local object = broker:NewDataObject(ADDON, {
+		type = "launcher",
+		text = "AoE Farm",
+		icon = ICON,
+		OnClick = function(_, button)
+			if button == "RightButton" then AoEFarm_Toggle() else ToggleWindow() end
+		end,
+		OnTooltipShow = function(tooltip)
+			tooltip:AddLine("AoE Farm " .. VERSION)
+			tooltip:AddLine("Left-click: the window", 1, 1, 1)
+			tooltip:AddLine("Right-click: the whole addon on or off", 1, 1, 1)
+		end,
+	})
+	if object then
+		icons:Register(ADDON, object, db.minimap)
+		minimapIcons = icons
+	end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Events
+-- ---------------------------------------------------------------------------------------------
+
+local scanQueued
+local FullScan
+
+-- The whole addon on or off: /aoe on, /aoe off, the first box in the window, or a key.
+local function SetEnabled(on, quiet)
+	db.enabled = on and true or false
+	if not quiet then
+		Print(db.enabled and "on." or "off - /aoe on brings it back.")
+	end
+	swap.tries, swap.force = 0, nil
+	FullScan()
+	if window then window.RefreshWidgets() end
+end
+SetEnabledFromBox = function() SetEnabled(db.enabled) end
+function AoEFarm_Toggle()
+	if db then Safe(SetEnabled, not db.enabled) end
+end
+
+FullScan = function()
+	scanQueued = false
+	local bagsOK = ScanBags()
+	local wornOK = ScanWorn()
+	S.complete = bagsOK and wornOK
+	UpdateSession()
+	UpdateKeyList()
+	if swap.announce then Announce() end
+	CheckShield()
+	Render()
+	RefreshWindow()
+	MarkSoon()
+end
+
+local function ScanSoon()
+	if scanQueued or not db then return end
+	scanQueued = true
+	C_Timer.After(0.15, function() Safe(FullScan) end)
+end
+
+local function Tick()
+	if not db then return end
+	if cdb.session then cdb.session.seen = time() end
+	Sample()
+	CheckShield()
+	if resetButton:IsShown() and (GetTime() > resetUntil or not (db.enabled and db.showReset)) then HideReset() end
+	if root:IsShown() then
+		RenderGold()
+		ShowAlert()
+	end
+	RefreshWindow()
+end
+
+local events = {}
+
+function events.PLAYER_LOGIN()
+	AoEFarmDB = AoEFarmDB or {}
+	AoEFarmCharDB = AoEFarmCharDB or {}
+	db, cdb = AoEFarmDB, AoEFarmCharDB
+	for k, v in pairs(DEFAULTS) do
+		if db[k] == nil then db[k] = v end
+	end
+	local d = Diag()
+	d.version = VERSION
+	d.build = GetBuildInfo and table.concat({ GetBuildInfo() }, " ", 1, 2) or nil
+	if cdb.session and time() - (cdb.session.seen or 0) > SESSION_GAP then cdb.session = nil end
+	inCombat = InCombatLockdown() and true or false
+	attacking = IsCurrentSpell and IsCurrentSpell(6603) and true or false   -- auto-attack, after a reload
+	attackStopped = GetTime()
+	FindAbilityMacros()
+	PlaceRoot()
+	HookBags()
+	pcall(SetupMinimap)
+	TrackXP()
+	FullScan()
+	C_Timer.NewTicker(0.5, function() Safe(Tick) end)
+end
+
+events.BAG_UPDATE_DELAYED = ScanSoon
+events.GET_ITEM_INFO_RECEIVED = function() if not S.complete then ScanSoon() end end
+events.PLAYER_MONEY = ScanSoon
+events.PLAYER_ENTERING_WORLD = function(firstLogin) TrackDungeon(firstLogin) end
+events.PLAYER_XP_UPDATE = TrackXP
+events.PLAYER_LEVEL_UP = TrackXP
+events.UPDATE_BINDINGS = function() Render(); RefreshWindow() end
+events.UPDATE_MACROS = function() FindAbilityMacros() end
+events.BAG_UPDATE = function(bag) if launch and bag == launch.bag then LaunchWatch() end end
+events.ITEM_LOCK_CHANGED = function() LaunchWatch() end
+
+function events.UPDATE_INVENTORY_DURABILITY()
+	ScanWorn()
+	TrackWear()
+	if not inCombat then ScanSoon() end   -- a repair changes the shields in the bags as well
+	CheckShield()
+	Render()
+end
+
+function events.PLAYER_EQUIPMENT_CHANGED(slot)
+	if slot == OFFHAND then
+		ScanWorn()
+		TrackWear()
+		OnShieldChanged()
+		LaunchWatch()
+	end
+	ScanSoon()
+end
+
+function events.PLAYER_REGEN_DISABLED()
+	inCombat = true
+	HideReset()
+	attackStopped = GetTime()
+	fightWear = 0
+	stage.tries = 0
+	if window and window.StopKeyPick then window.StopKeyPick() end
+	TrackWear()
+	if db.enabled and not SessionActive() then StartSession() end
+	Render()
+end
+
+function events.PLAYER_REGEN_ENABLED()
+	inCombat = false
+	swap.tries = 0
+	FightOver()
+	if keyListDirty then UpdateKeyList() end
+	ScanSoon()
+end
+
+function events.PLAYER_ENTER_COMBAT()
+	attacking = true
+end
+
+function events.PLAYER_LEAVE_COMBAT()
+	attacking = false
+	attackStopped = GetTime()
+end
+
+local function OnBlocked(addon, func)
+	if addon ~= ADDON then return end
+	local d, now = Diag(), GetTime()
+	func = tostring(func)
+	if now - stage.last <= 1.5 and stage.last >= swap.last then       -- from laying a shield ready
+		Note("stage").blocked = func
+		StageFailed("blocked: " .. func)
+	elseif now - swap.last <= 1.5 then                                -- from putting a shield on
+		Note("combatSwap").blocked = func
+		DirectFailed("blocked: " .. func)
+	else                                                              -- from something else: only noted
+		d.blocked = d.blocked or {}
+		if #d.blocked < 10 then d.blocked[#d.blocked + 1] = func end
+		return
+	end
+	CheckShield()
+	Render()
+end
+events.ADDON_ACTION_BLOCKED = OnBlocked
+events.ADDON_ACTION_FORBIDDEN = OnBlocked
+
+function events.PLAYER_LOGOUT()
+	if cdb and cdb.session then cdb.session.seen = time() end
+end
+
+local driver = CreateFrame("Frame")
+for name in pairs(events) do
+	pcall(driver.RegisterEvent, driver, name)
+end
+driver:SetScript("OnEvent", function(_, event, ...)
+	if db or event == "PLAYER_LOGIN" then Safe(events[event], ...) end
+end)
+
+-- ---------------------------------------------------------------------------------------------
+-- Commands and the key binding's name
+-- ---------------------------------------------------------------------------------------------
+
+BINDING_HEADER_AOEFARM = "AoE Farm"
+BINDING_NAME_AOEFARM_TOGGLE = "AoE Farm on/off"
+_G["BINDING_NAME_" .. BINDING] = "Put on the freshest shield"
+
+SLASH_AOEFARM1, SLASH_AOEFARM2 = "/aoe", "/aoefarm"
+SlashCmdList.AOEFARM = function(msg)
+	if not db then return end
+	local raw = (msg or ""):match("^%s*(.-)%s*$")
+	msg = raw:lower()
+	if msg == "" then
+		ToggleWindow()
+	elseif msg == "on" or msg == "off" then
+		Safe(SetEnabled, msg == "on")
+	elseif msg == "toggle" then
+		AoEFarm_Toggle()
+	elseif msg == "swap" then
+		Safe(SwapNow)
+	elseif msg == "reset" then
+		Safe(ResetDungeon)
+	elseif msg == "new" then
+		StartSession()
+		Render()
+		Print("new session.")
+	elseif msg == "auto" then
+		db.autoSwap = not db.autoSwap
+		Print("automatic shield swap " .. (db.autoSwap and "on." or "off."))
+		Safe(function() CheckShield(); Render() end)
+	elseif msg:find("^macro") then
+		local spell = raw:sub(6):match("^%s*(.-)%s*$")
+		if spell == "" then Safe(MakeSwapMacro) else Safe(MakeAbilityMacro, spell) end
+	elseif msg == "retry" then
+		Safe(RetryCombat)
+	else
+		Print("/aoe - window and settings  |  /aoe on, /aoe off - the whole addon  |  /aoe swap - freshest shield now  |  /aoe new - new session  |  /aoe reset - reset the dungeon  |  /aoe auto - automatic swap on/off  |  /aoe macro - a swap button for the action bar  |  /aoe macro Consecration - an ability that swaps with the same press  |  /aoe retry - test again what the game allows in a fight")
+	end
+end
+
+-- For the tests.
+AoEFarm = { S = S, swap = swap, stage = stage, Wanted = Wanted, Staged = Staged, Launch = function() return launch end,
+	Money = Money, Rate = Rate, RecentRate = RecentRate, PullWear = PullWear, AlertText = AlertText, BindSwapKey = BindSwapKey,
+	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton }

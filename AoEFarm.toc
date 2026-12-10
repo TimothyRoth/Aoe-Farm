@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: AoE Farm
+## Notes: For shield AoE farming: shield durability with automatic swap to the freshest shield, free bag slots, gold per hour, warnings, and marks on the cheapest items in the bags. /aoe
+## Version: 1.0.0
+## SavedVariables: AoEFarmDB
+## SavedVariablesPerCharacter: AoEFarmCharDB
+## IconTexture: Interface\Icons\INV_Shield_04
+
+# Bindings.xml is loaded by the game on its own and must not be listed here.
+AoEFarm.lua
