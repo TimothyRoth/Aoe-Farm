@@ -35,7 +35,7 @@ That is all. Everything else works by itself, and every part has its own switch.
 | Bag | Free bag slots. Yellow from 5, red from 2. |
 | Coin | What you loot per hour, coins and items together (items at vendor price), less what you paid for repairs: `12g` in gold colour, `1.2k` from a thousand gold, or `45s` in silver while it is under one gold. `-` until the first fight. Hover for the split into raw gold, loot and repairs; click for the list of what you looted. |
 
-**Shield swap.** When the equipped shield is down to 1%, the freshest shield from your bags is put on by itself, on the spot. If you like, the swap can come earlier between fights, so the shield does not run out in the middle of the next pull: switch on *Swap earlier between fights* (off by default) and set its percentage (25% to begin with; it then needs a spare that is at least 10 durability fresher). Both percentages are yours to set; the first is never as late as 0. With the automatic swap switched off nothing is swapped by itself: the `SWAP SHIELD` line shows at the same moments and your swap key does it. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
+**Shield swap.** When the equipped shield is down to 1%, the freshest shield from your bags is put on by itself - outside a fight at once. In the middle of a fight the game does not let an addon do that (seen on WoW Forever in December 2026): there `SWAP SHIELD` shows and one press of your swap key puts the fresh shield on, so pick a swap key. If you like, the swap can come earlier between fights, so the shield does not run out in the middle of the next pull: switch on *Swap earlier between fights* (off by default) and set its percentage (25% to begin with; it then needs a spare that is at least 10 durability fresher). Both percentages are yours to set; the first is never as late as 0. With the automatic swap switched off nothing is swapped by itself: the `SWAP SHIELD` line shows at the same moments and your swap key does it. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
 
 **In the middle of a fight** the game may refuse an addon that changes equipment, while it always allows your own key press. So pick a swap key once; if `SWAP SHIELD - <your key>` ever shows, press it. Two extras make that even easier, both one click on the *Shield swap* tab:
 
@@ -105,7 +105,6 @@ Everything a chat command does is also a button or switch in the window; the com
 - `/aoe swap` - put on the freshest shield now (*Swap now* on the Overview).
 - `/aoe auto` - automatic swap on/off (the first switch on the *Shield swap* tab).
 - `/aoe macro` - the swap button macro; `/aoe macro Consecration` - an ability macro (the two *Make macro* buttons on the *Shield swap* tab).
-- `/aoe retry` - forget what the game refused in a fight and try the automatic swap there again (*Try automatic again* on the *Shield swap* tab).
 - `/aoe new` - end the session; chat says what it brought, and the next fight starts a new one (*New session* on the Overview and the Loot page).
 - `/aoe reset` - reset the dungeon (*Reset dungeon now* in the settings).
 - `/aoe sell` - at a merchant: sell the grey items (*Sell junk now* on the *Bags* tab).
@@ -125,7 +124,7 @@ AoE Farm finds out by itself what the game allows and uses the first way that wo
 
 Without a swap key and without an ability macro nothing can put a shield on in a fight the game has locked: then the warning asks you to right-click the fresh shield in your bags. So pick a swap key - it is one click on the *Shield swap* tab.
 
-The *Shield swap* tab says in a sentence which of these the game currently allows.
+The *Shield swap* tab says in a sentence which of these the game currently allows, and its first switch then reads *Swap automatically outside a fight, warn in one*. What the game refused is tried again by itself after a game patch.
 
 **The ready slot.** The slot the fresh shield is placed in is the last free slot of your bags, chosen as each fight starts, and only while at least two slots are free. Your swap key and ability macros "use" what lies there, and only in a fight. AoE Farm keeps it safe: the worn-out shield that comes off, or loot that lands there, is moved to another free slot at once; with full bags it changes places with a stack a key press can do nothing with (cloth, junk). Only if your bags are completely full of things that can be used or equipped can that not be done - the `BAGS FULL` warning is the moment to make room. The whole way can be switched off (*Place the fresh shield ready for your key press*).
 

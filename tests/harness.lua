@@ -73,6 +73,8 @@ function Widget:CreateFontString() return NewWidget("FontString", nil, nil) end
 function Widget:CreateAnimationGroup() return NewWidget("AnimationGroup", nil, nil) end
 function Widget:CreateAnimation() return NewWidget("Animation", nil, nil) end
 function Widget:SetHeight(h) self.height = h end
+function Widget:SetWidth(w) self.width = w end
+function Widget:SetAlpha(a) self.alpha = a end
 function Widget:GetHeight() return self.height or 0 end
 function Widget:SetSize(w, h) self.width, self.height = w, h end
 function Widget:Show()
@@ -100,6 +102,7 @@ function Widget:IsObjectType(t) return self.kind == t end
 function Widget:SetText(t) self.text = t end
 function Widget:GetText() return self.text end
 function Widget:GetStringHeight() return 200 end
+function Widget:GetStringWidth() return #(self.text or "") * (W.wide or 5) end   -- a font of W.wide units per letter
 function Widget:GetCenter() return 100, 100 end
 function Widget:SetAttribute(k, v)
 	if self.secure and W.combat and not self.inSnippet then error("SetAttribute in combat on a secure frame") end
@@ -842,9 +845,34 @@ eq(AoEFarm.AlertText(), "SWAP SHIELD - F5", "next fight the warning names the ke
 PressKey()
 eq(W.worn[17].id, 101, "and the key puts on the first shield of its list")
 Combat(false); Advance(0.5)
-SlashCmdList.AOEFARM("retry")
-eq(AoEFarmDB.stageBlocked, nil, "/aoe retry forgets the refusals")
-eq(AoEFarmDB.combatBlocked, nil, "both of them")
+do  -- what the game refused is found out again after a game patch, and only then
+	local saved = AoEFarmDB
+	eq(saved.diag.build, "1.60.1 70938", "the game's build is noted")
+	ok(saved.combatBlocked and saved.stageBlocked, "both refusals are remembered")
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
+	Login(saved)
+	ok(AoEFarmDB.combatBlocked, "the same build at the next login: nothing is tried again")
+	saved.diag.build = "1.60.0 70001"
+	saved.stageBlocked = "blocked: PickupContainerItem()"
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
+	Login(saved)
+	eq(AoEFarmDB.combatBlocked, nil, "a new build: the swap by itself is tried again")
+	ok(AoEFarmDB.stageBlocked, "laying ready stays off where the game named what it blocked")
+	eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 1", "so the swap key keeps its list in that fight")
+	W.chat = {}
+	Combat(true); Wear(1); Advance(1.5)
+	ok(AoEFarmDB.combatBlocked, "refused again: remembered again")
+	ok(not Chat("does not let an addon"), "and nothing is said about it a second time")
+	Combat(false); Advance(2)
+	saved = AoEFarmDB
+	saved.diag.build = "1.60.0 70001"
+	saved.stageBlocked = "3 tries without effect"
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
+	Login(saved)
+	eq(AoEFarmDB.stageBlocked, nil, "a refusal that was only concluded is tried again as well")
+	eq(SlashCmdList.AOEFARM("retry"), nil, "/aoe retry is gone")
+	NoErrors("no error finding out again")
+end
 
 -- the swap key with everything fresh at the start of the fight
 Reset()
@@ -1557,6 +1585,43 @@ do  -- the pages of the window
 	ok(AoEFarmWindow.keepNote.text:find("Nothing on it yet"), "an empty keep list says how to fill it")
 	SlashCmdList.AOEFARM("")
 	NoErrors("no error on the pages")
+
+	-- the Shield swap page says what the game allows, and its switches with it
+	local w = AoEFarmWindow
+	SlashCmdList.AOEFARM(""); w.ShowPage("swap"); Advance(1)
+	eq(w.autoToggle.label.text, "Swap to the freshest shield automatically", "nothing refused yet: the first switch promises the automatic swap")
+	eq(rawget(w, "retry"), nil, "the button to try again is gone")
+	SlashCmdList.AOEFARM("")
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
+	Login({ stage = true, combatBlocked = "blocked: EquipCursorItem()", stageBlocked = "blocked: PickupContainerItem()" })
+	SlashCmdList.AOEFARM(""); w = AoEFarmWindow
+	w.ShowPage("swap"); Advance(1)
+	eq(w.autoToggle.label.text, "Swap automatically outside a fight, warn in one", "the game refuses it in a fight: the switch says so")
+	ok(w.fightNote.text:find("You have no swap key yet: pick one above", 1, true), "and the note asks for a swap key")
+	eq(w.stageToggle.alpha, 0.4, "the switch for laying ready is dimmed: the game refused that")
+	W.key = "F5"; w.ShowPage("swap"); Advance(1)
+	ok(not w.fightNote.text:find("no swap key yet", 1, true), "with a key picked the note no longer asks for one")
+	SlashCmdList.AOEFARM("")
+
+	-- a font with wide letters: a button is never narrower than its text
+	Reset(); Shields(); W.wide = 9
+	Login()
+	SlashCmdList.AOEFARM(""); w = AoEFarmWindow
+	Advance(1)
+	for _, page in ipairs({ "loot", "swap", "bags", "settings", "overview" }) do w.ShowPage(page); Advance(1) end
+	local tight, seen = {}, 0
+	for i = 1, #frames do
+		local b = frames[i]
+		local label = rawget(b, "edges") and rawget(b, "label")
+		if label and (label.text or "") ~= "" then                     -- a flat button of the window
+			seen = seen + 1
+			if b.width < #b.label.text * 9 + 10 then tight[#tight + 1] = b.label.text end
+		end
+	end
+	ok(seen >= 12, "the window's buttons were looked at (" .. seen .. ")")
+	eq(table.concat(tight, ", "), "", "none of them is narrower than its text")
+	SlashCmdList.AOEFARM("")
+	NoErrors("no error with a wide font")
 end
 
 eq(table.concat(strays, " "), "", "no global name written while running")

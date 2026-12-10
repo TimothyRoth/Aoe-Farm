@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.1"
+local VERSION = "1.2.2"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -709,6 +709,7 @@ local function DirectFailed(why)
 	db.combatBlocked = why
 	local n = Note("combatSwap")
 	n.failed, n.why = (n.failed or 0) + 1, why
+	if swap.quiet then swap.quiet = nil return end          -- found out again after a patch: nothing new to say
 	local key = SwapKey()
 	local how
 	if key then
@@ -1089,15 +1090,19 @@ local function MakeMacro(name, body)
 	end
 end
 
-local function RetryCombat()                -- forget what the game refused, and find out again
-	db.combatBlocked, db.stageBlocked = nil, nil
-	swap.combatOff, stage.off, swap.tries, stage.tries = false, false, 0, 0
-	local d = Diag()
-	d.combatSwap, d.stage = nil, nil
-	if not InCombatLockdown() then UpdateKeyList() end
-	Print("finding out again what the game allows in a fight.")
-	Render()
-	RefreshWindow()
+-- What the game refused in a fight is found out again by itself when the game has been
+-- patched (at login, before the buttons are written). Quietly: the player was told once.
+function swap.Retest(was, now)
+	if not (was and now and was ~= now) then return end
+	if db.combatBlocked then
+		db.combatBlocked, swap.quiet = nil, true
+		Diag().combatSwap = nil
+	end
+	-- laying ready: only where the game never named the function it blocked
+	if db.stageBlocked and not tostring(db.stageBlocked):find("^blocked") then
+		db.stageBlocked = nil
+		Diag().stage = nil
+	end
 end
 
 local function MakeSwapMacro()              -- a button: shows the worn shield, a click swaps
@@ -1877,6 +1882,10 @@ local function FlatButton(parent, label, width, onClick)
 	b.label = WText(b, 11)
 	b.label:SetPoint("CENTER", 0, 0)
 	b.label:SetText(label)
+	b.Fit = function(pad)               -- fonts differ: a button is never narrower than its text
+		b:SetWidth(math.max(width, (b.label:GetStringWidth() or 0) + (pad or 18)))
+	end
+	b.Fit()
 	b.edges = edges
 	b:SetScript("OnEnter", function() Tint(edges, AR, AG, AB); b.label:SetTextColor(AR, AG, AB) end)
 	b:SetScript("OnLeave", function() Tint(edges, 0.24, 0.27, 0.33); b.label:SetTextColor(0.92, 0.93, 0.95) end)
@@ -1975,6 +1984,7 @@ local function Choice(parent, label, key, options, onChange, width)
 	f.Refresh = function()
 		local o = options[Index()]
 		b.label:SetText(o[2])
+		b.Fit(30)                         -- the colour swatch sits left of the text
 		local c = MARK.colors[o[1]]
 		swatch:SetShown(c ~= nil)
 		if c then swatch:SetColorTexture(c[1], c[2], c[3], 1) end
@@ -2036,6 +2046,7 @@ local function KeyPick(parent, width)
 			b.label:SetText(key or "click, then press a key")
 			if key then b.label:SetTextColor(1, 1, 1) else b.label:SetTextColor(1, 0.25, 0.15) end
 		end
+		b.Fit()
 	end
 	b.Stop = function()
 		if not listening then return end
@@ -2455,7 +2466,7 @@ local function BuildWindow()
 	local shield = Card(swapPage, "WHEN TO SWAP")
 	shield:SetPoint("TOPLEFT", 0, 0)
 	Rows(shield, 4)
-	At(Toggle(shield, "Swap to the freshest shield automatically", "autoSwap", CheckShield, INNER - 20), shield, L, 1)
+	f.autoToggle = At(Toggle(shield, "Swap to the freshest shield automatically", "autoSwap", CheckShield, INNER - 20), shield, L, 1)
 	At(Stepper(shield, "... when the equipped shield is down to", "swapPct", 1, 30, Rescan, INNER - 20, "%"), shield, L, 2)
 	At(Toggle(shield, "Swap earlier between fights", "freshBetween", CheckShield, INNER - 20), shield, L, 3)
 	At(Stepper(shield, "... between fights already at", "betweenPct", 5, 95, CheckShield, INNER - 20, "%", 5), shield, L, 4).needs = "freshBetween"
@@ -2463,7 +2474,7 @@ local function BuildWindow()
 	-- the game may refuse an addon in a fight; a key press of the player it allows
 	local fight = Card(swapPage, "IN THE MIDDLE OF A FIGHT")
 	fight:SetPoint("TOPLEFT", shield, "BOTTOMLEFT", 0, -8)
-	fight:SetHeight(28 + 4 * 24 + 76)
+	fight:SetHeight(28 + 4 * 24 + 66)
 	local function Label(text, row)
 		local t = WText(fight, 12, 0.92, 0.93, 0.95)
 		t:SetPoint("TOPLEFT", fight, "TOPLEFT", L, -28 - (row - 1) * 24 - 4)
@@ -2475,7 +2486,7 @@ local function BuildWindow()
 	end
 	Label("Swap key (works in a fight)", 1)
 	f.keyPick = Keep(Right(KeyPick(fight, 170), 1))
-	At(Toggle(fight, "Place the fresh shield ready for your key press", "stage", Rescan, INNER - 20), fight, L, 2)
+	f.stageToggle = At(Toggle(fight, "Place the fresh shield ready for your key press", "stage", Rescan, INNER - 20), fight, L, 2)
 	Label("Macro: ability + swap", 3)
 	local make = Right(FlatButton(fight, "Make macro", 84, function() MakeAbilityMacro(f.ability:GetText()) end), 3)
 	f.ability = Input(fight, 150, DefaultAbility())
@@ -2483,13 +2494,11 @@ local function BuildWindow()
 	Label("Macro: swap button for the action bar", 4)
 	Right(FlatButton(fight, "Make macro", 84, MakeSwapMacro), 4)
 	f.fightNote = WText(fight, 11, 0.55, 0.58, 0.64)
-	f.fightNote:SetWidth(INNER - 20 - 136)
+	f.fightNote:SetWidth(INNER - 20)
 	f.fightNote:SetJustifyH("LEFT")
 	f.fightNote:SetJustifyV("TOP")
 	f.fightNote:SetSpacing(3)
 	f.fightNote:SetPoint("TOPLEFT", fight, "TOPLEFT", L, -28 - 4 * 24 - 8)
-	f.retry = FlatButton(fight, "Try automatic again", 126, RetryCombat)
-	f.retry:SetPoint("TOPRIGHT", fight, "TOPRIGHT", -10, -28 - 4 * 24 - 8)
 	f.StopKeyPick = f.keyPick.Stop
 	f.swapHeight = shield:GetHeight() + fight:GetHeight() + 8
 
@@ -2676,9 +2685,9 @@ RefreshWindow = function()
 			if db.stage and not StageOff() then
 				text = "The game does not let an addon equip a shield in a fight. AoE Farm places the fresh one ready, SWAP SHIELD shows, and your swap key or an ability macro equips it."
 			else
-				text = "The game does not let an addon equip a shield in a fight. Your swap key equips the next of the shields that were in your bags when the fight began."
-				if not SwapKey() then text = text .. " You have no swap key yet: pick one below." end
-				if db.brokenWorn == false then text = text .. " An ability macro does the same by itself once the shield is broken." end
+				text = "The game does not let an addon equip a shield in a fight. When SWAP SHIELD shows, your swap key puts on the next fresh shield."
+				if not SwapKey() then text = text .. " |cffff4026You have no swap key yet: pick one above.|r" end
+				if db.brokenWorn == false then text = text .. " An ability macro does it by itself once the shield is broken." end
 			end
 		elseif db.diag and db.diag.combatSwap and db.diag.combatSwap.ok then
 			text = "The game lets AoE Farm swap shields in a fight by itself. The key and the macros are only a backup."
@@ -2686,7 +2695,9 @@ RefreshWindow = function()
 			text = "Not tried in a fight yet. AoE Farm first swaps by itself; if the game refuses that, your swap key or an ability macro does it - so pick a key now."
 		end
 		f.fightNote:SetText(text)
-		f.retry:SetAlpha((DirectOff() or StageOff()) and 1 or 0.4)      -- nothing refused: nothing to try again
+		-- the switches say what they do once the game has refused something
+		f.autoToggle.label:SetText(DirectOff() and "Swap automatically outside a fight, warn in one" or "Swap to the freshest shield automatically")
+		f.stageToggle:SetAlpha(StageOff() and 0.4 or 1)
 		f:SetHeight(chrome + (tonumber(f.swapHeight) or 340))
 		return
 	end
@@ -2994,7 +3005,9 @@ function events.PLAYER_LOGIN()
 	end
 	local d = Diag()
 	d.version = VERSION
-	d.build = GetBuildInfo and table.concat({ GetBuildInfo() }, " ", 1, 2) or nil
+	local build = GetBuildInfo and table.concat({ GetBuildInfo() }, " ", 1, 2) or nil
+	swap.Retest(d.build, build)
+	d.build = build
 	if cdb.session and (not cdb.session.coin or time() - (cdb.session.seen or 0) > SESSION_GAP) then cdb.session = nil end
 	if cdb.session then                     -- the time logged out is no time farmed
 		local s = cdb.session
@@ -3203,8 +3216,6 @@ SlashCmdList.AOEFARM = function(msg)
 		end
 	elseif msg == "move" then
 		Safe(SetMoveMode, db.locked)
-	elseif msg == "retry" then
-		Safe(RetryCombat)
 	else
 		for _, line in ipairs({
 			"/aoe - the window with the settings",
@@ -3213,7 +3224,6 @@ SlashCmdList.AOEFARM = function(msg)
 			"/aoe auto - automatic swap on/off",
 			"/aoe macro - a swap button for the action bar",
 			"/aoe macro Consecration - that ability, and the swap with the same press",
-			"/aoe retry - try the automatic swap in a fight again",
 			"/aoe new - end the session; the next fight starts a new one",
 			"/aoe reset - reset the dungeon",
 			"/aoe sell - at a merchant: sell the grey items",
