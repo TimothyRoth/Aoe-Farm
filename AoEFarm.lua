@@ -81,7 +81,7 @@ local S = {                   -- what the last scan found
 }
 local inCombat, attacking, attackStopped = false, false, 0
 local swap = { tries = 0, at = 0, last = 0, combatOff = false }   -- the running attempt to change shields
-local Render, CheckShield, UpdateKeyList, RefreshWindow, MarkBags   -- defined further down
+local Render, CheckShield, UpdateKeyList, RefreshWindow, MarkBags, SetMoveMode   -- defined further down
 
 local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cff33ccffAoE Farm|r: " .. msg)
@@ -834,9 +834,11 @@ local goldTile = MakeTile(GOLD_X, "Interface\\Icons\\INV_Misc_Coin_01")
 local barBack = CreateFrame("Frame", nil, root)
 barBack:SetSize(TILE, 4)
 barBack:SetPoint("CENTER", shieldTile, "CENTER", 0, BAR_DY)
-local barEdge = barBack:CreateTexture(nil, "BACKGROUND")
-barEdge:SetAllPoints()
-barEdge:SetColorTexture(0.03, 0.03, 0.03, 1)
+do
+	local edge = barBack:CreateTexture(nil, "BACKGROUND")
+	edge:SetAllPoints()
+	edge:SetColorTexture(0.03, 0.03, 0.03, 1)
+end
 local bar = CreateFrame("StatusBar", nil, barBack)
 bar:SetPoint("TOPLEFT", 1, -1)
 bar:SetPoint("BOTTOMRIGHT", -1, 1)
@@ -853,12 +855,24 @@ mover:SetPoint("BOTTOMRIGHT", root, "CENTER", SHIELD_X + TILE / 2 + 3, TILE_Y - 
 mover:SetFrameLevel(root:GetFrameLevel() + 20)
 mover:EnableMouse(true)
 mover:RegisterForDrag("LeftButton")
-local moverTint = mover:CreateTexture(nil, "OVERLAY")
-moverTint:SetAllPoints()
-moverTint:SetColorTexture(0.2, 0.8, 1, 0.35)
-local moverText = Text(mover, 11)
-moverText:SetPoint("CENTER")
-moverText:SetText("drag me")
+do
+	local tint = mover:CreateTexture(nil, "OVERLAY")
+	tint:SetAllPoints()
+	tint:SetColorTexture(0.2, 0.8, 1, 0.35)
+	local text = Text(mover, 11)
+	text:SetPoint("CENTER")
+	text:SetText("drag me")
+	local done = CreateFrame("Button", nil, mover)
+	done:SetSize(64, 20)
+	done:SetPoint("TOP", mover, "BOTTOM", 0, -4)
+	local back = done:CreateTexture(nil, "BACKGROUND")
+	back:SetAllPoints()
+	back:SetColorTexture(0.05, 0.82, 0.62, 1)
+	local label = Text(done, 12)
+	label:SetPoint("CENTER")
+	label:SetText("Done")
+	done:SetScript("OnClick", function() Safe(SetMoveMode, false) end)
+end
 mover:Hide()
 
 local function PlaceRoot()
@@ -907,6 +921,14 @@ do
 	resetButton.time = time
 end
 local resetUntil = 0
+do                         -- in move mode: where the button will show
+	local ghost = mover:CreateTexture(nil, "BACKGROUND")
+	ghost:SetAllPoints(resetButton)
+	ghost:SetColorTexture(0.2, 0.8, 1, 0.18)
+	local text = Text(mover, 10)
+	text:SetPoint("CENTER", resetButton, "CENTER", 0, 0)
+	text:SetText("reset button shows here")
+end
 
 local function HideReset()
 	resetButton:Hide()
@@ -1006,17 +1028,19 @@ local function RenderGold()
 	if not rate then
 		goldTile.text:SetText("-")
 		goldTile.text:SetTextColor(0.7, 0.7, 0.7)
+		goldTile.corner:SetText("")
 		return
 	end
+	goldTile.corner:SetText("/h")
 	local gold = rate / 10000
 	if gold <= -1 then
-		goldTile.text:SetText(format("%d", math.ceil(gold)))
+		goldTile.text:SetText(format("%dg", math.ceil(gold)))
 		goldTile.text:SetTextColor(1, 0.15, 0.1)
 	elseif gold >= 1000 then
-		goldTile.text:SetText(format("%.1fk", gold / 1000))
+		goldTile.text:SetText(format("%.1fkg", gold / 1000))
 		goldTile.text:SetTextColor(1, 0.82, 0)
 	elseif gold >= 1 then
-		goldTile.text:SetText(format("%d", floor(gold)))
+		goldTile.text:SetText(format("%dg", floor(gold)))
 		goldTile.text:SetTextColor(1, 0.82, 0)
 	else
 		goldTile.text:SetText(format("%ds", floor(max(0, rate / 100))))
@@ -1029,6 +1053,7 @@ Render = function()
 	local show = db.enabled and (w.isShield or db.always or not db.locked)
 	root:SetShown(show and true or false)
 	mover:SetShown(not db.locked)
+	mover:SetFrameStrata(db.locked and "LOW" or "DIALOG")
 	if not show then return end
 
 	-- The tiles that are switched on, from the right; a tile that is off leaves no gap.
@@ -1626,7 +1651,8 @@ local function BuildWindow()
 	At(Toggle(tiles, "Free bag slots", "showBags", nil, COL_W), tiles, R, 1)
 	At(Toggle(tiles, "Gold per hour", "showGold", nil, COL_W), tiles, L, 2)
 	At(Toggle(tiles, "Show without a shield on", "always", nil, COL_W), tiles, R, 2)
-	At(Toggle(tiles, "Locked (switch off to drag)", "locked", nil, COL_W), tiles, L, 3)
+	local move = FlatButton(tiles, "Move the tiles", 110, function() SetMoveMode(true) end)
+	move:SetPoint("TOPLEFT", tiles, "TOPLEFT", L, -28 - 2 * 24 - 1)
 	local resetPos = FlatButton(tiles, "Reset position", 110, function() db.x, db.y = 0, 0; PlaceRoot() end)
 	resetPos:SetPoint("TOPLEFT", tiles, "TOPLEFT", R, -28 - 2 * 24 - 1)
 
@@ -1831,6 +1857,21 @@ end
 local function ToggleWindow()
 	if not window then BuildWindow() end
 	window:SetShown(not window:IsShown())
+end
+
+-- Move mode: the window steps aside, the tiles get a handle to drag and a Done button.
+local reopenAfterMove
+SetMoveMode = function(on)
+	db.locked = not on
+	if on then
+		reopenAfterMove = window and window:IsShown() or false
+		if window then window:Hide() end
+		Print("drag the tiles where you want them, then click Done.")
+	elseif reopenAfterMove then
+		reopenAfterMove = false
+		window:Show()
+	end
+	Render()
 end
 
 -- The minimap button (through the libraries other addons bring along; without them, no button).
@@ -2064,14 +2105,16 @@ SlashCmdList.AOEFARM = function(msg)
 	elseif msg:find("^macro") then
 		local spell = raw:sub(6):match("^%s*(.-)%s*$")
 		if spell == "" then Safe(MakeSwapMacro) else Safe(MakeAbilityMacro, spell) end
+	elseif msg == "move" then
+		Safe(SetMoveMode, db.locked)
 	elseif msg == "retry" then
 		Safe(RetryCombat)
 	else
-		Print("/aoe - window and settings  |  /aoe on, /aoe off - the whole addon  |  /aoe swap - freshest shield now  |  /aoe new - new session  |  /aoe reset - reset the dungeon  |  /aoe auto - automatic swap on/off  |  /aoe macro - a swap button for the action bar  |  /aoe macro Consecration - an ability that swaps with the same press  |  /aoe retry - test again what the game allows in a fight")
+		Print("/aoe - window and settings  |  /aoe on, /aoe off - the whole addon  |  /aoe swap - freshest shield now  |  /aoe move - drag the tiles  |  /aoe new - new session  |  /aoe reset - reset the dungeon  |  /aoe auto - automatic swap on/off  |  /aoe macro - a swap button for the action bar  |  /aoe macro Consecration - an ability that swaps with the same press  |  /aoe retry - test again what the game allows in a fight")
 	end
 end
 
 -- For the tests.
 AoEFarm = { S = S, swap = swap, stage = stage, Wanted = Wanted, Staged = Staged, Launch = function() return launch end,
 	Money = Money, Rate = Rate, RecentRate = RecentRate, PullWear = PullWear, AlertText = AlertText, BindSwapKey = BindSwapKey,
-	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton }
+	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }

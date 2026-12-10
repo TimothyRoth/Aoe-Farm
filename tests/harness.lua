@@ -816,6 +816,27 @@ SlashCmdList.AOEFARM("reset")
 eq(W.resets, 2, "/aoe reset does it as well")
 NoErrors("no error around the reset button")
 
+-- move mode, and the gold tile's unit
+Reset(); Shields()
+Login()
+A = AoEFarm
+SlashCmdList.AOEFARM(""); AoEFarmWindow.ShowPage("settings")
+SlashCmdList.AOEFARM("move")
+eq(AoEFarmDB.locked, false, "/aoe move: the tiles can be dragged")
+ok(not AoEFarmWindow.shown, "and the window steps aside")
+SlashCmdList.AOEFARM("move")
+eq(AoEFarmDB.locked, true, "again (or Done): locked")
+ok(AoEFarmWindow.shown, "and the window is back")
+SlashCmdList.AOEFARM("")
+eq(A.GoldText(), "-", "gold tile before the first fight: -")
+Combat(true); Combat(false); Advance(1800)
+W.money = W.money + 4000; Fire("PLAYER_MONEY"); Advance(0.3)
+ok(tostring(select(1, A.GoldText())):find("^%d+s$"), "under a gold per hour: silver, with its unit")
+eq(select(2, A.GoldText()), "/h", "and /h in the corner")
+W.money = W.money + 100000; Fire("PLAYER_MONEY"); Advance(0.3)
+eq(select(1, A.GoldText()), "20g", "from a gold per hour: gold, with its unit")
+NoErrors("no error in move mode")
+
 eq(table.concat(strays, " "), "", "no global name written while running")
 print(("%d passed, %d failed"):format(passed, failed))
 if failed > 0 then error(failed .. " test(s) failed") end

@@ -17,7 +17,7 @@ That is all. Everything else works by itself and can be switched off one by one.
 | --- | --- |
 | Shield | Durability left in percent, green / yellow / red, with a bar underneath. The small `+2` is the number of fresh shields still in your bags. |
 | Bag | Free bag slots. Yellow from 5, red from 2. |
-| Coin | Gold per hour of the session: coins and loot together (loot at vendor price). `-` until the first fight. |
+| Coin | What the session earns per hour, coins and loot together (loot at vendor price): `12g` in gold colour, or `45s` in silver while it is under one gold. `-` until the first fight. |
 
 **Shield swap.** Between fights the freshest shield from your bags is put on by itself, so the wear spreads over all of them. When the worn shield is down to 1% (you choose the percentage in the settings; it is never as late as 0), it is changed on the spot. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
 
@@ -60,7 +60,7 @@ Outside a fight the swap key simply puts on the freshest shield.
 - `/aoe auto` - automatic swap on/off.
 - `/aoe retry` - forget what the game refused in a fight and find out again (also the *Test again* button in the settings).
 
-To move the tiles: switch *Locked* off in the settings, drag, switch it on again.
+To move the tiles: click *Move the tiles* in the settings (or type `/aoe move`). The window steps aside, the tiles get a blue handle to drag, and the place of the reset button is shown. Click *Done* when they sit right. *Reset position* puts them back.
 
 ## Good to know about the ready slot
 
