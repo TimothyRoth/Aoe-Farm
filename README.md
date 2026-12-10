@@ -28,7 +28,7 @@ That is all. Everything else works by itself, and every part has its own switch 
 | --- | --- |
 | Shield | Durability left in percent, green / yellow / red, with a bar underneath. The small `+2` is the number of fresh shields still in your bags. |
 | Bag | Free bag slots. Yellow from 5, red from 2. |
-| Coin | What the session earns per hour, coins and loot together (loot at vendor price): `12g` in gold colour, or `45s` in silver while it is under one gold. `-` until the first fight. |
+| Coin | What you loot per hour, coins and items together (items at vendor price): `12g` in gold colour, or `45s` in silver while it is under one gold. `-` until the first fight. Hover for the split into raw gold and loot; click for the list of what you looted. |
 
 **Shield swap.** Between fights the freshest shield from your bags is put on by itself, so the wear spreads over all of them. When the worn shield is down to 1% (you choose the percentage in the settings; it is never as late as 0), it is changed on the spot. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
 
@@ -66,7 +66,7 @@ Works with EllesmereUI Bags and the standard bags.
 
 ## Using it
 
-- `/aoe` - the window. *Overview*: gold per hour (whole session and last 10 minutes), earned, time, every shield with its durability bar, the cheapest stacks. *Settings*: a switch for every feature.
+- `/aoe` - the window. *Overview*: gold per hour (whole session and last 10 minutes), looted, time, every shield with its durability bar, the cheapest stacks. *Loot*: how much of the gold per hour is raw gold and how much is loot at vendor price, and every item you looted this session with its count and value (a click on the coin tile opens this page). *Settings*: a switch for every feature.
 - The whole addon on or off: the switch in the window's header, `/aoe on` and `/aoe off`, a key (*Options > Keybindings > AddOns > AoE Farm on/off*), or a right-click on the minimap button. Off means off: nothing shown, swapped, marked or counted.
 - Minimap button: left-click opens the window, right-click switches the addon on or off. (It needs the button library another addon brings along, Plater for example; it can be switched off in the settings.)
 - `/aoe swap` - put on the freshest shield now.
@@ -84,14 +84,14 @@ The slot the fresh shield is laid in is the last free slot of your bags, chosen 
 
 ## How the gold per hour is counted
 
-Worth = your coins + the vendor price of everything in your bags and on your character. The session starts with your first fight; "earned" is the worth now minus the worth then. So:
+AoE Farm keeps a ledger of what you loot: the coins that come in, and how many of each item. Gold per hour is that ledger - raw gold plus the items at vendor price - divided by the time since your first fight. So:
 
-- looted coins and looted items both count, items at vendor price (cloth or a blue you sell at the auction house is worth more than shown);
-- selling to a vendor changes nothing;
-- a repair bill counts against you, as does anything you buy;
-- putting things in the bank or the mail looks like a loss - start a new session after that.
+- selling to a vendor changes nothing, and neither does a repair, the bank, the mail, a trade, the auction house or throwing something away: what you looted stays looted;
+- items count at vendor price (cloth or a blue you sell at the auction house is worth more than shown);
+- anything that comes in while a merchant, mailbox, bank, trade or auction window is open is not loot and is not counted;
+- quest rewards count, and so does something you craft (the materials were counted when you looted them).
 
-A session survives a reload or a short logout (up to 20 minutes).
+The ledger belongs to the session. A session starts with your first fight and ends when you click *New session* (or type `/aoe new`), or when you have been logged out for more than 20 minutes. It survives a reload and a short logout.
 
 ## Other addons
 

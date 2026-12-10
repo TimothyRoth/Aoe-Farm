@@ -187,15 +187,17 @@ local function ScanWorn()
 		w.cur, w.max = Plain(cur), Plain(maxv)
 	end
 
-	local value, complete = 0, true
+	local value, complete, counts = 0, true, {}
 	for slot = 1, 19 do
 		local link = GetInventoryItemLink("player", slot)
+		local wornID = GetInventoryItemID("player", slot)
+		if wornID then counts[wornID] = (counts[wornID] or 0) + 1 end
 		if link then
 			local name, _, _, _, _, _, _, _, _, _, price = GetItemInfo(link)
 			if name then value = value + (price or 0) else complete = false end
 		end
 	end
-	S.wornValue = value
+	S.wornValue, S.wornCount = value, counts
 
 	local cur, maxv = GetInventoryItemDurability(MAINHAND)
 	cur, maxv = Plain(cur), Plain(maxv)
@@ -204,7 +206,7 @@ local function ScanWorn()
 end
 
 local function ScanBags()
-	local spares, cheap, freeSlots, zero = {}, {}, {}, {}
+	local spares, cheap, freeSlots, zero, counts = {}, {}, {}, {}, {}
 	local free, value, complete = 0, 0, true
 	for bag = 0, LAST_BAG do
 		local slots = C.GetContainerNumSlots(bag) or 0
@@ -219,6 +221,7 @@ local function ScanBags()
 					if ordinary then freeSlots[#freeSlots + 1] = { bag = bag, slot = slot } end
 				else
 					local link, count = info.hyperlink, info.stackCount or 1
+					counts[id] = (counts[id] or 0) + count
 					local _, _, _, loc, _, classID = GetItemInfoInstant(id)
 					local name, _, _, _, _, _, _, _, _, _, price = GetItemInfo(link or id)
 					if not name then
@@ -258,40 +261,96 @@ local function ScanBags()
 		return a.slot < b.slot
 	end)
 	for i = #cheap, (db.markCount or 3) + 1, -1 do cheap[i] = nil end
-	S.spares, S.cheap, S.zero, S.free, S.freeSlots, S.bagValue = spares, cheap, zero, free, freeSlots, value
+	S.spares, S.cheap, S.zero, S.free, S.freeSlots, S.bagValue, S.bagCount = spares, cheap, zero, free, freeSlots, value, counts
 	return complete
 end
 
 -- ---------------------------------------------------------------------------------------------
--- Session: gold per hour = (coins + vendor value of everything carried) now, minus at the start
+-- Session: gold per hour from a ledger of what was looted
+--
+-- The ledger lives in the saved variables of the character: the coins that came in, and how
+-- many of each item. So selling, repairing, banking or mailing changes nothing. A gain is found
+-- by comparing what the character owns (bags and worn items together, so changing shields is
+-- no gain) and its coins with the look before - and it only counts while no merchant, mailbox,
+-- bank, trade or auction window is open.
 -- ---------------------------------------------------------------------------------------------
 
-local function Worth()
-	if not S.complete then return nil end
-	local money = Plain(GetMoney())
-	return money and (money + S.bagValue + S.wornValue)
+local Loot = { open = {}, quietUntil = 0, ROWS = 12 }
+
+function Loot.Away()                -- with a merchant, the mail, the bank, a trade, the auction house
+	return next(Loot.open) ~= nil or GetTime() < Loot.quietUntil
 end
 
 local function SessionActive()
-	return cdb.session and cdb.session.base ~= nil
+	return cdb.session and cdb.session.coin ~= nil
 end
 
 local samples                      -- for the rate of the last minutes, see below
 local function StartSession()
-	cdb.session = { start = time(), seen = time(), xp = 0 }
+	cdb.session = { start = time(), seen = time(), xp = 0, coin = 0, items = {}, itemValue = 0, base = 0, now = 0 }
 	for i = #samples, 1, -1 do samples[i] = nil end
-	local worth = Worth()
-	if worth then cdb.session.base, cdb.session.now = worth, worth end   -- else: taken at the next complete scan
+end
+
+function Loot.Items()               -- after a scan: which items are new
+	local owned = {}
+	for id, count in pairs(S.bagCount or {}) do owned[id] = count end
+	for id, count in pairs(S.wornCount or {}) do owned[id] = (owned[id] or 0) + count end
+	local before = Loot.owned
+	Loot.owned = owned
+	local s = cdb.session
+	if not (before and s and s.coin and db.enabled) or Loot.Away() then return end
+	for id, count in pairs(owned) do
+		local gained = count - (before[id] or 0)
+		if gained > 0 then s.items[id] = (s.items[id] or 0) + gained end
+	end
+end
+
+function Loot.Coins()               -- when the money changes: coins that came in
+	local money = Plain(GetMoney())
+	local before = Loot.money
+	Loot.money = money
+	local s = cdb.session
+	if not (money and before and s and s.coin and db.enabled) or Loot.Away() then return end
+	if money > before then s.coin = s.coin + (money - before) end
+end
+
+function Loot.Value(s)              -- the items at vendor price, and whether every price was known
+	local value, complete = 0, true
+	for id, count in pairs(s.items) do
+		local name, _, _, _, _, _, _, _, _, _, price = GetItemInfo(id)
+		if name then value = value + (price or 0) * count else complete = false end
+	end
+	return value, complete
 end
 
 local function UpdateSession()
+	Loot.Items()
 	local s = cdb.session
-	if not s or not db.enabled then return end
+	if not (s and s.coin and db.enabled) then return end
 	s.seen = time()
-	local worth = Worth()
-	if not worth then return end
-	if s.base == nil then s.base = worth end
-	s.now = worth
+	local value, complete = Loot.Value(s)
+	if complete then s.itemValue = value end          -- else: the number waits for the item data
+	s.now = s.coin + (s.itemValue or 0)
+end
+
+-- What the gold per hour is made of: label, text, copper per hour.
+function Loot.Lines()
+	local s = cdb.session
+	if not (s and s.coin) then return { { "Starts with your first fight", "" } } end
+	local elapsed = max(60, time() - s.start)
+	local items = s.itemValue or 0
+	local total = s.coin + items
+	local function Line(label, value, share)
+		local perHour = value / elapsed * 3600
+		if share and total > 0 then label = label .. format("  (%d%%)", floor(value / total * 100 + 0.5)) end
+		return { label, Money(perHour, true) .. " per hour", perHour }
+	end
+	return {
+		Line("Raw gold", s.coin, true),
+		Line("Loot at vendor price", items, true),
+		Line("Together", total),
+		{ "Looted in " .. Clock(time() - s.start), Money(total, true) },
+	}
 end
 
 -- The rate over the last ten minutes, from a sample a minute (kept in memory only).
@@ -839,6 +898,23 @@ end
 local shieldTile = MakeTile(SHIELD_X)
 local bagTile = MakeTile(BAG_X, "Interface\\Icons\\INV_Misc_Bag_08")
 local goldTile = MakeTile(GOLD_X, "Interface\\Icons\\INV_Misc_Coin_01")
+goldTile:EnableMouse(true)
+goldTile:SetScript("OnMouseUp", function()
+	if Loot.Open then Safe(Loot.Open) end
+end)
+goldTile:SetScript("OnEnter", function()
+	if not (GameTooltip and db) then return end
+	GameTooltip:SetOwner(goldTile, "ANCHOR_TOP")
+	GameTooltip:AddLine("Gold per hour")
+	for _, line in ipairs(Loot.Lines()) do
+		GameTooltip:AddDoubleLine(line[1], line[2], 1, 1, 1, 1, 1, 1)
+	end
+	GameTooltip:AddLine("Click: what you looted", 0.05, 0.82, 0.62)
+	GameTooltip:Show()
+end)
+goldTile:SetScript("OnLeave", function()
+	if GameTooltip then GameTooltip:Hide() end
+end)
 
 local barBack = CreateFrame("Frame", nil, root)
 barBack:SetSize(TILE, 4)
@@ -1762,7 +1838,8 @@ local function BuildWindow()
 		return page
 	end
 	local overview = Tab("overview", "Overview", PAD - 10)
-	local settings = Tab("settings", "Settings", PAD + 80)
+	local loot = Tab("loot", "Loot", PAD + 80)
+	local settings = Tab("settings", "Settings", PAD + 170)
 
 	-- overview: the session
 	local sc = Card(overview, "SESSION")
@@ -1772,12 +1849,36 @@ local function BuildWindow()
 	newSession:SetPoint("TOPRIGHT", -8, -6)
 	f.rate = Stat(sc, "PER HOUR")
 	f.rate:SetPoint("TOPLEFT", 0, -34)
-	f.earned = Stat(sc, "EARNED")
+	f.earned = Stat(sc, "LOOTED")
 	f.earned:SetPoint("TOPLEFT", INNER / 3, -34)
 	f.time = Stat(sc, "TIME")
 	f.time:SetPoint("TOPLEFT", INNER / 3 * 2, -34)
 	f.sub = OneLine(WText(sc, 11, 0.55, 0.58, 0.64), INNER - 20)
 	f.sub:SetPoint("BOTTOMLEFT", 10, 8)
+
+	-- loot: what the gold per hour is made of, and the list of what was looted
+	local lc = Card(loot, "LOOTED THIS SESSION")
+	lc:SetPoint("TOPLEFT", 0, 0)
+	local newLoot = FlatButton(lc, "New session", 92, function() StartSession(); RefreshWindow(); Render() end)
+	newLoot:SetPoint("TOPRIGHT", -8, -6)
+	f.lootCoin = Stat(lc, "RAW GOLD")
+	f.lootCoin:SetPoint("TOPLEFT", 0, -34)
+	f.lootItems = Stat(lc, "LOOT AT VENDOR PRICE")
+	f.lootItems:SetPoint("TOPLEFT", INNER / 3, -34)
+	f.lootTotal = Stat(lc, "TOGETHER")
+	f.lootTotal:SetPoint("TOPLEFT", INNER / 3 * 2, -34)
+	f.lootSub = OneLine(WText(lc, 11, 0.55, 0.58, 0.64), INNER - 20)
+	f.lootSub:SetPoint("TOPLEFT", 10, -86)
+	f.lootRows = {}
+	for i = 1, Loot.ROWS do
+		local row = CheapRow(lc, i)
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", 10, -108 - (i - 1) * 20)
+		row.rank:SetText("")
+		f.lootRows[i] = row
+	end
+	f.lootMore = OneLine(WText(lc, 11, 0.55, 0.58, 0.64), INNER - 20)
+	f.lootCard = lc
 
 	-- overview: the shields
 	local hc = Card(overview, "SHIELDS")
@@ -1913,6 +2014,57 @@ RefreshWindow = function()
 	local f = window
 	if not (f and f:IsShown()) then return end
 	local chrome = HEAD_H + TABS_H + 8 + PAD
+	if f.page == "loot" then
+		local s = cdb.session
+		local list, n, rest, restValue = {}, 0, 0, 0
+		if s and s.coin then
+			local items = s.itemValue or 0
+			f.lootCoin.value:SetText(Money(s.coin, true))
+			f.lootItems.value:SetText(Money(items, true))
+			f.lootTotal.value:SetText(Money(s.coin + items, true))
+			local lines = Loot.Lines()
+			f.lootSub:SetText(format("Per hour:  %s raw gold  +  %s loot  =  %s     (%s)",
+				Money(lines[1][3], true), Money(lines[2][3], true), Money(lines[3][3], true), Clock(time() - s.start)))
+			for id, count in pairs(s.items) do
+				local name, link, _, _, _, _, _, _, _, icon, price = GetItemInfo(id)
+				list[#list + 1] = { link = link or name or ("item " .. id), icon = icon, count = count,
+					value = name and (price or 0) * count or 0 }
+			end
+			table.sort(list, function(a, b)
+				if a.value ~= b.value then return a.value > b.value end
+				return a.link < b.link
+			end)
+		else
+			f.lootCoin.value:SetText("-"); f.lootItems.value:SetText("-"); f.lootTotal.value:SetText("-")
+			f.lootSub:SetText(db.enabled and "Starts with your first fight." or "AoE Farm is switched off.")
+		end
+		for i, item in ipairs(list) do
+			if i <= Loot.ROWS then
+				n = i
+				local row = f.lootRows[i]
+				row.icon.tex:SetTexture(item.icon)
+				row.name:SetText(item.link .. (item.count > 1 and ("  x" .. item.count) or ""))
+				row.value:SetText(Money(item.value))
+				row:Show()
+			else
+				rest, restValue = rest + 1, restValue + item.value
+			end
+		end
+		for i = n + 1, Loot.ROWS do f.lootRows[i]:Hide() end
+		f.lootMore:ClearAllPoints()
+		f.lootMore:SetPoint("TOPLEFT", f.lootCard, "TOPLEFT", 10, -108 - n * 20 - 2)
+		if rest > 0 then
+			f.lootMore:SetText(format("... and %d more kinds worth %s", rest, Money(restValue, true)))
+		elseif n == 0 then
+			f.lootMore:SetText((s and s.coin) and "No items looted yet." or "")
+		else
+			f.lootMore:SetText("Items count at vendor price. Selling, repairing and the bank change nothing here.")
+		end
+		local cardH = 108 + n * 20 + 24
+		f.lootCard:SetHeight(cardH)
+		f:SetHeight(chrome + cardH)
+		return
+	end
 	if f.page == "settings" then
 		local text
 		if DirectOff() then
@@ -1940,7 +2092,7 @@ RefreshWindow = function()
 		f.sub:SetText("AoE Farm is switched off: nothing is shown, swapped, marked or counted.")
 	else
 		f.rate.value:SetTextColor(1, 1, 1)
-		local line = format("%d bag slots free   -   loot worth %s at a vendor", S.free, Money(S.bagValue, true))
+		local line = format("%d bag slots free   -   bags worth %s at a vendor", S.free, Money(S.bagValue, true))
 		if s and s.base and s.now then
 			local elapsed = time() - s.start
 			f.rate.value:SetText(Money(Rate() or 0, true))
@@ -2031,6 +2183,13 @@ end
 local function ToggleWindow()
 	if not window then BuildWindow() end
 	window:SetShown(not window:IsShown())
+end
+
+Loot.Open = function()             -- a click on the gold tile: the loot page
+	if not window then BuildWindow() end
+	if window:IsShown() and window.page == "loot" then return window:Hide() end
+	window:Show()
+	window.ShowPage("loot")
 end
 
 -- Move mode: the window steps aside, the tiles get a handle to drag and a Done button.
@@ -2142,7 +2301,9 @@ function events.PLAYER_LOGIN()
 	local d = Diag()
 	d.version = VERSION
 	d.build = GetBuildInfo and table.concat({ GetBuildInfo() }, " ", 1, 2) or nil
-	if cdb.session and time() - (cdb.session.seen or 0) > SESSION_GAP then cdb.session = nil end
+	if cdb.session and (not cdb.session.coin or time() - (cdb.session.seen or 0) > SESSION_GAP) then cdb.session = nil end
+	Loot.quietUntil = GetTime() + 5         -- the first looks after logging in are no loot
+	Loot.Coins()
 	inCombat = InCombatLockdown() and true or false
 	attacking = IsCurrentSpell and IsCurrentSpell(6603) and true or false   -- auto-attack, after a reload
 	attackStopped = GetTime()
@@ -2159,7 +2320,19 @@ end
 
 events.BAG_UPDATE_DELAYED = ScanSoon
 events.GET_ITEM_INFO_RECEIVED = function() if not S.complete then ScanSoon() end end
-events.PLAYER_MONEY = ScanSoon
+events.PLAYER_MONEY = function() Loot.Coins(); ScanSoon() end
+for show, closed in pairs({ MERCHANT_SHOW = "MERCHANT_CLOSED", MAIL_SHOW = "MAIL_CLOSED", BANKFRAME_OPENED = "BANKFRAME_CLOSED",
+	TRADE_SHOW = "TRADE_CLOSED", AUCTION_HOUSE_SHOW = "AUCTION_HOUSE_CLOSED" }) do
+	events[show] = function()
+		FullScan()                          -- what was looted up to now still counts
+		Loot.open[show] = true
+	end
+	events[closed] = function()
+		Loot.open[show] = nil
+		Loot.quietUntil = max(Loot.quietUntil, GetTime() + 2)
+		ScanSoon()
+	end
+end
 events.PLAYER_ENTERING_WORLD = function() TrackDungeon() end
 events.PLAYER_XP_UPDATE = TrackXP
 events.PLAYER_LEVEL_UP = TrackXP
@@ -2293,4 +2466,4 @@ end
 -- For the tests.
 AoEFarm = { S = S, swap = swap, stage = stage, Wanted = Wanted, Staged = Staged, Launch = function() return launch end,
 	Money = Money, Rate = Rate, RecentRate = RecentRate, PullWear = PullWear, AlertText = AlertText, BindSwapKey = BindSwapKey,
-	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }
+	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, LootLines = Loot.Lines, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }
