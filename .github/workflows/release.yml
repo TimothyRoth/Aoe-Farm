@@ -1,0 +1,49 @@
+# Pushing a tag like v1.2.3 publishes a GitHub release with AoEFarm.zip.
+# The zip contains one folder, AoEFarm, ready to drop into Interface/AddOns. The README links
+# to releases/latest/download/AoEFarm.zip, so the file must keep that name.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match the version in the toc
+        run: |
+          version=$(sed -n 's/^## Version: *//p' AoEFarm.toc | tr -d '\r')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match toc version $version"
+            exit 1
+          fi
+
+      - name: Run the tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq liblua5.1-0 liblua5.4-0
+          # on Lua 5.1, which is what the game runs (the runner prefers it), and on 5.4
+          python3 tests/run.py > tests.txt || { tail -n 5 tests.txt; exit 1; }
+          head -n 1 tests.txt | grep -q 'Lua 5.1' || { echo "the tests did not run on Lua 5.1"; exit 1; }
+          AOEFARM_LUA=liblua5.4.so.0 python3 tests/run.py > /dev/null
+
+      # .gitattributes (export-ignore) keeps the tests and repository files out of the zip
+      - name: Build the zip
+        run: git archive --format=zip --prefix=AoEFarm/ -o AoEFarm.zip HEAD
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # a tag pushed again replaces the zip of its release
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" AoEFarm.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" AoEFarm.zip --title "AoE Farm ${GITHUB_REF_NAME#v}" --generate-notes
+          fi

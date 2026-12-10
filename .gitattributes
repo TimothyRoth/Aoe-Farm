@@ -2,5 +2,6 @@
 
 # not part of the addon as players install it
 /tests export-ignore
+/.github export-ignore
 /.gitignore export-ignore
 /.gitattributes export-ignore

@@ -4,12 +4,13 @@ A small addon for **WoW Forever** (interface 16001) for shield AoE farming, buil
 
 ## Installing
 
-1. On the GitHub page (<https://github.com/TimothyRoth/Aoe-Farm>) click **Code > Download ZIP** and unpack it.
-2. Rename the unpacked folder to exactly `AoEFarm` (GitHub names it `Aoe-Farm-main`; under that name the game does not see the addon).
-3. Move it into `World of Warcraft/_forever_/Interface/AddOns/`, so that `AoEFarm.toc` lies at `Interface/AddOns/AoEFarm/AoEFarm.toc`.
-4. Start the game. If it was running, log out to the character screen and check that *AoE Farm* is ticked under **AddOns**; if it is not in the list, quit the game and start it again.
+1. Download **[AoEFarm.zip](https://github.com/TimothyRoth/Aoe-Farm/releases/latest/download/AoEFarm.zip)** (always the newest release).
+2. Unpack it into `World of Warcraft/_forever_/Interface/AddOns/`. The zip holds one folder, `AoEFarm`, with everything in it; nothing to rename. `AoEFarm.toc` then lies at `Interface/AddOns/AoEFarm/AoEFarm.toc`.
+3. Start the game. If it was running, log out to the character screen and check that *AoE Farm* is ticked under **AddOns**; if it is not in the list, quit the game and start it again.
 
-With git instead: `git clone https://github.com/TimothyRoth/Aoe-Farm.git AoEFarm` inside the `AddOns` folder, and `git pull` there to update. To update a ZIP install, replace the folder with a fresh download; your settings are kept, they live in the game's `WTF` folder.
+To update, download the zip again and unpack it over the old folder; your settings are kept, they live in the game's `WTF` folder. All versions are on the [releases page](https://github.com/TimothyRoth/Aoe-Farm/releases).
+
+With git instead: `git clone https://github.com/TimothyRoth/Aoe-Farm.git AoEFarm` inside the `AddOns` folder, and `git pull` there to update. (GitHub's own **Code > Download ZIP** works too, but its folder is named `Aoe-Farm-main` and must be renamed to exactly `AoEFarm`.)
 
 ## First steps
 
