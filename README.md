@@ -2,6 +2,8 @@
 
 A small addon for **WoW Forever** (interface 16001) for shield AoE farming, built for a protection paladin. It takes the chores of the farm off your hands: the shield that wears out, the bags that fill up, the dungeon that wants resetting, and the question whether the run is worth it. Free to use.
 
+<p align="center"><img src="screenshots/overview.png" width="396" alt="The AoE Farm window on its Overview tab: the session numbers, four shields with their durability bars, and the three cheapest stacks in the bags"></p>
+
 ## Installing
 
 1. Download **[AoEFarm.zip](https://github.com/TimothyRoth/Aoe-Farm/releases/latest/download/AoEFarm.zip)** (always the newest release).
@@ -25,6 +27,8 @@ That is all. Everything else works by itself, and every part has its own switch.
 
 **Three tiles** a little below the middle of the screen (move them where you like; they only show while a shield is equipped). A tile that needs you pulses red: the shield tile when the shield is worn out, the bag tile when the bags are full. Hover a tile for what its numbers mean; a click opens the window.
 
+<img src="screenshots/tiles.png" width="108" alt="The three tiles: a coin for gold per hour, a bag with 42 free slots, a shield at 100 percent with 3 fresh spares">
+
 | Tile | Shows |
 | --- | --- |
 | Shield | Durability left in percent, green / yellow / red, with a bar underneath. The small `+2` is the number of fresh shields still in your bags (a spare that is itself nearly worn out does not count). |
@@ -41,6 +45,8 @@ That is all. Everything else works by itself, and every part has its own switch.
 Outside a fight the swap key simply puts on the freshest shield.
 
 **Reset dungeon.** When you walk out of a dungeon, a pulsing green `RESET DUNGEON` button pops up beside the tiles for a minute, and a chat line says so. One click resets, without a question. Right-click to dismiss it. It does not show inside a dungeon, to a ghost, or when you are in a group you do not lead. `/aoe reset` does the same at any time. In move mode the button can be dragged to its own place.
+
+<img src="screenshots/reset-dungeon.png" width="248" alt="The green Reset dungeon button beside the tiles, with the dungeon runs of the hour under its label">
 
 **Dungeon runs.** The game lets you start five dungeon runs an hour. AoE Farm counts them: a chat line when you walk in (`3 of 5 dungeon runs this hour`), a line on the Overview, and the same under the label of the `RESET DUNGEON` button. At five it turns red and says when the next run is free. A run is counted when you enter a dungeon that is not the one you just left: another dungeon or another wing, the same one after a reset, or the same one after half an hour outside. Raids do not count. Walking back in without a reset (a corpse run) is the same run. A run stops counting one hour after you left it. The count is kept for the character and is as good as what AoE Farm saw: runs on another character, or before it was installed, are not in it. (Runs are noted even while the addon is switched off, so the number is right when you switch it back on.)
 
@@ -82,6 +88,18 @@ Everything a chat command does is also a button or switch in the window; the com
   - *Shield swap*: when to swap, the swap key, the macros.
   - *Bags*: the bag marks, the keep list, selling junk.
   - *Settings*: tiles, session and dungeon runs, warnings and the rest.
+
+<table>
+  <tr>
+    <td valign="top"><img src="screenshots/shield-swap.png" width="396" alt="The Shield swap tab: when to swap, the swap key, the two macros"></td>
+    <td valign="top"><img src="screenshots/bags.png" width="396" alt="The Bags tab: bag marks with look and colour, the keep list, selling junk"></td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="screenshots/settings.png" width="396" alt="The Settings tab: tiles, session and dungeon runs, warnings, general"></td>
+    <td valign="top"><img src="screenshots/loot.png" width="396" alt="The Loot tab before the first fight: raw gold, loot at vendor price, total"></td>
+  </tr>
+</table>
+
 - The whole addon on or off: the switch in the window's header, `/aoe on`, `/aoe off` and `/aoe toggle`, a key (*Options > Keybindings > AddOns > AoE Farm on/off*), or a right-click on the minimap button. Off means off: nothing shown, swapped, marked or counted.
 - Minimap button: left-click opens the window, right-click switches the addon on or off. (It needs the button library another addon brings along, Plater for example; it can be switched off in the settings.)
 - `/aoe swap` - put on the freshest shield now (*Swap now* on the Overview).
