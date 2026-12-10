@@ -37,7 +37,7 @@ local function Reset()
 		bags = { [0] = { size = 8, items = {} }, [1] = { size = 6, items = {} } },
 		worn = { [16] = { id = 300, cur = 90, max = 90 }, [17] = { id = 100, cur = 50, max = 100 } },
 		cursor = nil, timers = {}, chat = {}, cached = {},
-		brokenCounts = true, wornUnknown = false, blockUse = false, blockEquipLine = false,
+		brokenCounts = true, wornUnknown = false, blockUse = false, blockEquipLine = false, blockItem = false, outside = 0,
 		blockPickup = false, blockEquip = false, equipDoesNothing = false, moveDoesNothing = false, uncached = {},
 		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
 		inside = false, resets = 0, grouped = false, leader = false,
@@ -359,6 +359,20 @@ local function RunMacro(text)        -- "/use [combat] <bag> <slot>" lines, as t
 		end
 	end
 end
+local function RunButton(b)          -- what a click of a secure button does: macro text, or the item of an "item" button
+	if b.attr.type ~= "item" then return RunMacro(b.attr.macrotext) end
+	local bag, slot = (b.attr.item or ""):match("^(%d+) (%d+)$")
+	if not bag then return end
+	bag, slot = tonumber(bag), tonumber(slot)
+	local it = W.bags[bag].items[slot]
+	if not W.combat then W.outside = (W.outside or 0) + 1 end      -- an item button acts outside a fight as well: must never happen
+	if it and W.merchant then
+		W.sold[#W.sold + 1] = it.id
+		W.bags[bag].items[slot] = nil
+	elseif it and it.max and ITEMS[it.id][2] == "INVTYPE_SHIELD" then
+		if not W.blockItem then DoEquip(bag, slot) end
+	elseif it then W.used[#W.used + 1] = it.id end
+end
 local function PressKey()            -- the secure swap button, as the game runs it
 	local b = AoEFarmSwapButton
 	for _, down in ipairs({ true, false }) do
@@ -366,7 +380,7 @@ local function PressKey()            -- the secure swap button, as the game runs
 		b.inSnippet = true
 		b.snippet(b, "LeftButton", down)
 		b.inSnippet = false
-		if down then RunMacro(b.attr.macrotext) end   -- useOnKeyDown: the macro runs on the press
+		if down then RunButton(b) end                 -- useOnKeyDown: the button acts on the press
 		if b.scripts.PostClick then b.scripts.PostClick(b, "LeftButton", down) end
 	end
 end
@@ -376,7 +390,7 @@ local function PressAbility()        -- a macro of the player's: /click AoEFarmA
 	b.inSnippet = true
 	b.snippet(b, "LeftButton", true)
 	b.inSnippet = false
-	RunMacro(b.attr.macrotext)
+	RunButton(b)
 	if b.scripts.PostClick then b.scripts.PostClick(b, "LeftButton", true) end
 end
 local function Merchant(on)          -- a merchant window opens or closes
@@ -1644,10 +1658,40 @@ do  -- what a press of the swap key in a fight came to is noted, and said when i
 	eq(AoEFarmDB.keyRefused, nil, "nothing is called refused")
 	Combat(false); Advance(2)
 
-	-- neither way: said once, and remembered
+	-- neither macro command (WoW Forever 1.60.1 again): the button becomes an item button, without macro text
 	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockUse = true; W.blockEquipLine = true
 	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 2 })
 	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 1", "the remembered way is used from the start")
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1); PressKey(); Advance(1)
+	eq(AoEFarmDB.keyWay, 3, "/equip without effect as well: the third way")
+	Combat(false); Advance(2)
+	local b = AoEFarmSwapButton
+	eq(b.attr.type, "item", "the swap key is an item button now")
+	eq(b.attr.item, nil, "that holds no item outside a fight")
+	eq(b.attr.aoemt1, "0 2", "its list names the bag slots")
+	PressKey(); PressAbility()
+	eq(W.outside, 0, "a press outside a fight uses no item")
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1)
+	eq(W.worn[17].id, 101, "in a fight the press puts the shield on")
+	eq(AoEFarmDB.diag.key.log[#AoEFarmDB.diag.key.log], "- (at once) -> ok", "which is logged")
+	Combat(false); Advance(2)
+	PressKey()
+	eq(W.outside, 0, "and after the fight the button holds nothing again")
+	eq(b.attr.item, nil, "its item is taken away")
+	Merchant(true); PressKey(); PressAbility(); Merchant(false)
+	eq(#W.sold, 0, "so nothing can be sold at a merchant outside a fight")
+	NoErrors("no error with the item button")
+
+	-- no way at all: said once, and remembered
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockItem = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 3 })
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1)
+	eq(AoEFarmDB.diag.key.why, "not put on: item 0 1 (item 100)", "an item button without effect is noted")
+	PressKey(); Advance(1)
+	Combat(false); Advance(2)
 	Combat(true); Wear(1); Advance(1.5)
 	PressKey(); Advance(1); PressKey(); Advance(1)
 	eq(AoEFarmDB.keyRefused, true, "no way left: remembered")
@@ -1660,6 +1704,11 @@ do  -- what a press of the swap key in a fight came to is noted, and said when i
 		diag = { build = "1.60.1 70938", key = { log = { "1 /use [combat] 0 3 -> not put on: /use [combat] 0 3 (item 13529)", "4  -> list used up" } } } })
 	eq(AoEFarmDB.keyWay, 2, "an earlier record of /use without effect is taken over")
 	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 1", "so the list is written with /equip at once")
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 2,
+		diag = { build = "1.60.1 70938", key = { log = { "1 /use [combat] 0 3 -> not put on: /use [combat] 0 3 (item 13529)",
+			"1 /equip [combat] 0 3 -> not put on: /equip [combat] 0 3 (item 280063)" } } } })
+	eq(AoEFarmDB.keyWay, 3, "and one of /equip without effect leads on to the item button")
 	local saved = AoEFarmDB
 	saved.diag.build = "1.60.0 70001"; saved.diag.key = nil
 	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true

@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.5"
+local VERSION = "1.2.6"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -727,12 +727,24 @@ end
 -- a fight (seen on WoW Forever 1.60.1), "/equip" is next: it takes the slot's item by its
 -- link, so among identical shields the game picks one. db.keyWay is the one in use;
 -- db.keyRefused says that none of them put a shield on.
-swap.WAYS = { "/use [combat] %d %d", "/equip [combat] %d %d" }
+-- The third way leaves macro text out altogether: the button becomes one of the game's own
+-- "item" buttons for that bag slot. Such a button has no [combat] of its own, so its snippet
+-- hands it the slot in a fight only and takes it away again on any press outside one.
+swap.WAYS = { "/use [combat] %d %d", "/equip [combat] %d %d", "%d %d" }
+function swap.Way() return (db.keyWay and swap.WAYS[db.keyWay]) and db.keyWay or 1 end
+function swap.Kind() return swap.Way() == 3 and "item" or "macro" end
 function swap.Line(bag, slot)
-	return format(swap.WAYS[db.keyWay or 1] or swap.WAYS[1], bag, slot)
+	return format(swap.WAYS[swap.Way()], bag, slot)
+end
+function swap.Ran(button)           -- what a press of that button has just run, "" for nothing
+	if button:GetAttribute("type") == "item" then
+		local item = button:GetAttribute("item")
+		return item and ("item " .. item) or ""
+	end
+	return button:GetAttribute("macrotext") or ""
 end
 function swap.NextWay(quiet)        -- the way in use put nothing on
-	local way = db.keyWay or 1
+	local way = swap.Way()
 	if way < #swap.WAYS then
 		db.keyWay = way + 1
 		if not quiet then Print("the game did nothing with that key press. From the next fight on the swap key tries another way.") end
@@ -1005,10 +1017,20 @@ local keyHeader = CreateFrame("Frame", nil, UIParent, "SecureHandlerBaseTemplate
 local keyButton = SecureButton("AoEFarmSwapButton")
 local autoButton = SecureButton("AoEFarmAuto")
 SecureHandlerWrapScript(keyButton, "OnClick", keyHeader, [[
-	if not down or not PlayerInCombat() then return end     -- a press outside a fight uses nothing up
+	if not down then return end
+	local item = self:GetAttribute("type") == "item"
+	if not PlayerInCombat() then                            -- a press outside a fight uses nothing, and nothing up
+		if item then self:SetAttribute("item", nil) end
+		return
+	end
 	local i = (self:GetAttribute("aoeidx") or 0) + 1
 	self:SetAttribute("aoeidx", i)
-	self:SetAttribute("macrotext", self:GetAttribute("aoemt" .. i) or self:GetAttribute("aoelaunch") or "")
+	local line = self:GetAttribute("aoemt" .. i) or self:GetAttribute("aoelaunch") or ""
+	if item then
+		self:SetAttribute("item", line ~= "" and line or nil)
+	else
+		self:SetAttribute("macrotext", line)
+	end
 ]])
 -- The ability macro's button. Its snippet cannot see durability, but it can ask the game's own
 -- macro conditions: [noworn:Shields] holds when no shield is on - and, where the game does not
@@ -1030,7 +1052,11 @@ SecureHandlerWrapScript(autoButton, "OnClick", keyHeader, [[
 			line = self:GetAttribute("aoemt" .. i) or ""
 		end
 	end
-	self:SetAttribute("macrotext", line)
+	if self:GetAttribute("type") == "item" then
+		self:SetAttribute("item", (line ~= "" and PlayerInCombat()) and line or nil)
+	else
+		self:SetAttribute("macrotext", line)
+	end
 ]])
 function swap.WornTest()            -- "[noworn:Shields] 1", once the game has shown that it knows the word
 	local w = S.worn
@@ -1075,7 +1101,7 @@ autoButton:SetScript("PostClick", function(_, _, down)     -- noted: did the mac
 		swap.autoSeen = i
 		local n = Note("auto")
 		n.used = (n.used or 0) + 1
-		swap.press = { who = "auto", line = autoButton:GetAttribute("macrotext") or "", at = GetTime(), from = swap.mark }
+		swap.press = { who = "auto", line = swap.Ran(autoButton), at = GetTime(), from = swap.mark }
 		swap.at, swap.wasCombat = GetTime(), false          -- so the change is announced
 		C_Timer.After(0.9, Verify)
 	end
@@ -1084,7 +1110,7 @@ keyButton:SetScript("PostClick", function(_, _, down)
 	if not (down and db and InCombatLockdown()) then return end
 	local n = Note("key")               -- noted: the press, what it ran, and in Verify what came of it
 	n.pressed = (n.pressed or 0) + 1
-	n.listed, n.line = stage.listed, keyButton:GetAttribute("macrotext") or ""
+	n.listed, n.line = stage.listed, swap.Ran(keyButton)
 	-- did the button's own snippet run? It counts the presses of a fight in "aoeidx".
 	local idx = keyButton:GetAttribute("aoeidx") or 0
 	if idx == (swap.keyIdx or 0) then n.nosnippet = (n.nosnippet or 0) + 1 end
@@ -1112,6 +1138,11 @@ UpdateKeyList = function()
 		launch = { bag = f.bag, slot = f.slot }
 	end
 	local launchLine = launch and swap.Line(launch.bag, launch.slot) or nil
+	local kind = swap.Kind()
+	autoButton:SetAttribute("type", kind)
+	keyButton:SetAttribute("type", kind)
+	autoButton:SetAttribute("item", nil)
+	keyButton:SetAttribute("item", nil)
 	autoButton:SetAttribute("macrotext", "")
 	autoButton:SetAttribute("aoelaunch", launchLine)
 	keyButton:SetAttribute("aoelaunch", launchLine)
@@ -1131,7 +1162,7 @@ UpdateKeyList = function()
 	keyButton:SetAttribute("aoeidx", 0)
 	-- the first shield is written in at once: a press then finds it even where the game
 	-- should not run the button's snippet (which goes on to the next one per press)
-	keyButton:SetAttribute("macrotext", keyButton:GetAttribute("aoemt1") or "")
+	keyButton:SetAttribute("macrotext", kind == "macro" and keyButton:GetAttribute("aoemt1") or "")
 	swap.keyIdx = 0
 	-- the ability macro's button: the same list, taken from only while no sound shield is on
 	for i = 1, MAX_KEY_SWAPS do autoButton:SetAttribute("aoemt" .. i, keyButton:GetAttribute("aoemt" .. i)) end
@@ -1203,11 +1234,12 @@ end
 function swap.Retest(was, now)
 	-- the records of 1.2.3 and 1.2.4 already show "/use" doing nothing in a fight: go on from there
 	local k = db.diag and db.diag.key
-	if not db.keyWay and k and type(k.log) == "table" then
+	if k and type(k.log) == "table" and not db.keyRefused then
 		for _, line in ipairs(k.log) do
-			if tostring(line):find("/use [combat]", 1, true) and tostring(line):find("-> not put on", 1, true) then
-				db.keyWay = 2
-				break
+			line = tostring(line)
+			if line:find("-> not put on", 1, true) then
+				local way = (line:find("/use [combat]", 1, true) and 1) or (line:find("/equip [combat]", 1, true) and 2) or 0
+				if way >= swap.Way() and way > 0 then db.keyWay = way + 1 end
 			end
 		end
 	end
