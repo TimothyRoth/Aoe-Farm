@@ -42,7 +42,8 @@ local DEFAULTS = {
 	showGold = true,
 	autoSwap = true,      -- put on the freshest shield without being asked
 	swapPct = 1,          -- ... once the worn one is down to this many percent, or less
-	freshBetween = true,  -- ... and between fights whenever a clearly fresher one is in the bags
+	freshBetween = true,  -- ... and between fights already earlier, so it does not run out in the next one
+	betweenPct = 25,      -- ... namely once the worn one is down to this many percent
 	stage = true,         -- in a fight: lay the fresh shield ready for the next key press
 	markCheap = true,     -- mark the cheapest stacks in the bags
 	markCount = 3,
@@ -430,9 +431,12 @@ local function Wanted(force)
 	local best = S.spares[1]
 	if not best or best.cur <= w.cur then return nil end
 	if force then return best end
-	-- Between fights: start the next one with the freshest shield. That spreads the wear over
-	-- all shields, so none runs out in the middle of a fight until all of them are low.
-	if db.autoSwap and db.freshBetween and not inCombat and best.cur - w.cur >= FRESH_MARGIN then return best end
+	-- Between fights the change comes earlier, at a percentage of its own: a shield that is
+	-- that far down may not last the next fight, and in a fight the game may refuse the change.
+	if db.autoSwap and db.freshBetween and not inCombat and best.cur - w.cur >= FRESH_MARGIN
+		and w.cur <= math.ceil((w.max or 0) * (tonumber(db.betweenPct) or 25) / 100) then
+		return best
+	end
 	if not IsLow(w) then return nil end
 	if not IsLow(best) or w.cur == 0 then return best end
 	return nil
@@ -1542,7 +1546,7 @@ local function Toggle(parent, label, key, onChange, width)
 end
 
 -- A number with - and + beside it.
-local function Stepper(parent, label, key, low, high, onChange, width, unit)
+local function Stepper(parent, label, key, low, high, onChange, width, unit, step)
 	local f = CreateFrame("Frame", nil, parent)
 	f:SetSize(width, 22)
 	f.label = WText(f, 12)
@@ -1554,13 +1558,13 @@ local function Stepper(parent, label, key, low, high, onChange, width, unit)
 		if onChange then onChange() end
 		Render()
 	end
-	local plus = FlatButton(f, "+", 20, function() Step(1) end)
+	local plus = FlatButton(f, "+", 20, function() Step(step or 1) end)
 	plus:SetPoint("RIGHT", 0, 0)
 	f.value = WText(f, 12, AR, AG, AB)
 	f.value:SetWidth(unit and 36 or 28)
 	f.value:SetJustifyH("CENTER")
 	f.value:SetPoint("RIGHT", plus, "LEFT", 0, 0)
-	local minus = FlatButton(f, "-", 20, function() Step(-1) end)
+	local minus = FlatButton(f, "-", 20, function() Step(-(step or 1)) end)
 	minus:SetPoint("RIGHT", f.value, "LEFT", 0, 0)
 	f.Refresh = function() f.value:SetText(tostring(db[key]) .. (unit or "")) end
 	return f
@@ -1928,10 +1932,11 @@ local function BuildWindow()
 
 	local shield = Card(settings, "SHIELD SWAP")
 	shield:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -8)
-	Rows(shield, 3)
+	Rows(shield, 4)
 	At(Toggle(shield, "Put on the freshest shield by itself", "autoSwap", CheckShield, INNER - 20), shield, L, 1)
 	At(Stepper(shield, "... when the worn one is down to", "swapPct", 1, 30, Rescan, INNER - 20, "%"), shield, L, 2)
-	At(Toggle(shield, "... and between fights, whenever a fresher one is in the bags", "freshBetween", CheckShield, INNER - 20), shield, L, 3)
+	At(Toggle(shield, "Change earlier between fights", "freshBetween", CheckShield, INNER - 20), shield, L, 3)
+	At(Stepper(shield, "... between fights when the worn one is down to", "betweenPct", 5, 95, CheckShield, INNER - 20, "%", 5), shield, L, 4)
 
 	-- what a fight needs: the game may refuse an addon there, a key press of the player it allows
 	local fight = Card(settings, "IN THE MIDDLE OF A FIGHT")
