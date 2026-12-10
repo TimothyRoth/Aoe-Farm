@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.6"
+local VERSION = "1.2.7"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -715,6 +715,8 @@ local function DirectFailed(why)
 	if key then
 		how = (db.stage and not StageOff()) and ("From now on the fresh shield is placed ready and SWAP SHIELD shows: one press of " .. key .. " puts it on.")
 			or ("Press " .. key .. " when SWAP SHIELD shows.")
+	elseif swap.hasMacro then
+		how = "Press your swap macro when SWAP SHIELD shows."
 	else
 		how = "When SWAP SHIELD shows, right-click the fresh shield in your bags. After the fight pick a swap key in /aoe > Shield swap: one press then does it."
 	end
@@ -723,16 +725,18 @@ end
 
 -- A press of the swap key or of a macro in a fight that put no shield on: noted with the
 -- reason (AoEFarmDB.diag.key / .auto), and for the swap key said once in a while.
--- What a press runs. "/use" names the bag slot exactly; where the game does nothing with it in
--- a fight (seen on WoW Forever 1.60.1), "/equip" is next: it takes the slot's item by its
--- link, so among identical shields the game picks one. db.keyWay is the one in use;
--- db.keyRefused says that none of them put a shield on.
--- The third way leaves macro text out altogether: the button becomes one of the game's own
+-- What a press runs: db.keyWay is the one in use, db.keyRefused says that none of them put a
+-- shield on. Seen on WoW Forever 1.60.1 (2026-12-10), with the press coming from a macro that
+-- clicks the button: macro text with "/use" or "/equip" does nothing in a fight, an item
+-- button puts the shield on. So that is the first way; the macro texts are what is left to
+-- try where it should fail. ("/equip" and an item button take a shield that differs from the
+-- worn one by its link: of two identical spares the game picks one.)
+-- The first way leaves macro text out altogether: the button becomes one of the game's own
 -- "item" buttons for that bag slot. Such a button has no [combat] of its own, so its snippet
 -- hands it the slot in a fight only and takes it away again on any press outside one.
-swap.WAYS = { "/use [combat] %d %d", "/equip [combat] %d %d", "%d %d" }
+swap.WAYS = { "%d %d", "/use [combat] %d %d", "/equip [combat] %d %d" }
 function swap.Way() return (db.keyWay and swap.WAYS[db.keyWay]) and db.keyWay or 1 end
-function swap.Kind() return swap.Way() == 3 and "item" or "macro" end
+function swap.Kind() return swap.Way() == 1 and "item" or "macro" end
 function swap.Line(bag, slot)
 	return format(swap.WAYS[swap.Way()], bag, slot)
 end
@@ -1197,15 +1201,13 @@ end
 local CLICK_AUTO = "/click AoEFarmAuto LeftButton 1"
 local CLICK_SWAP = "/click AoEFarmSwapButton LeftButton 1"
 
-local function FindAbilityMacros()          -- does a macro of the player's click AoEFarmAuto?
-	hasAbilityMacro = false
+local function FindAbilityMacros()          -- does a macro of the player's click AoEFarmAuto, or the swap button?
+	hasAbilityMacro, swap.hasMacro = false, false
 	if not GetMacroBody then return end
 	for i = 1, (MAX_ACCOUNT_MACROS or 120) + (MAX_CHARACTER_MACROS or 30) do
 		local body = GetMacroBody(i)
-		if body and body:find("AoEFarmAuto", 1, true) then
-			hasAbilityMacro = true
-			return
-		end
+		if body and body:find("AoEFarmAuto", 1, true) then hasAbilityMacro = true end
+		if body and body:find("AoEFarmSwapButton", 1, true) then swap.hasMacro = true end
 	end
 end
 
@@ -1232,16 +1234,9 @@ end
 -- What the game refused in a fight is found out again by itself when the game has been
 -- patched (at login, before the buttons are written). Quietly: the player was told once.
 function swap.Retest(was, now)
-	-- the records of 1.2.3 and 1.2.4 already show "/use" doing nothing in a fight: go on from there
-	local k = db.diag and db.diag.key
-	if k and type(k.log) == "table" and not db.keyRefused then
-		for _, line in ipairs(k.log) do
-			line = tostring(line)
-			if line:find("-> not put on", 1, true) then
-				local way = (line:find("/use [combat]", 1, true) and 1) or (line:find("/equip [combat]", 1, true) and 2) or 0
-				if way >= swap.Way() and way > 0 then db.keyWay = way + 1 end
-			end
-		end
+	if db.wayV ~= 2 then                -- up to 1.2.6 the ways were numbered in another order
+		db.wayV, db.keyWay, db.keyRefused = 2, nil, nil
+		if db.diag and db.diag.key then db.diag.key.log = nil end
 	end
 	if not (was and now and was ~= now) then return end
 	db.keyWay, db.keyRefused = nil, nil
@@ -1665,6 +1660,10 @@ local function AlertText()
 			if key then return "SWAP SHIELD - " .. key end
 			if refused and hasAbilityMacro and (Staged() or (w.cur == 0 and db.brokenWorn == false and stage.listed > 0)) then
 				return "SWAP SHIELD - PRESS YOUR MACRO"
+			end
+			-- no key, but the swap macro on a bar: the same press, by another name
+			if swap.hasMacro and not (refused and not CanStage() and stage.listed == 0) then
+				return "SWAP SHIELD - PRESS YOUR SWAP MACRO"
 			end
 			-- no key: in a fight none can be picked, but a right-click in the bags always works
 			return inCombat and "SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS" or "SWAP SHIELD - PICK A KEY: /AOE"
@@ -2837,7 +2836,7 @@ RefreshWindow = function()
 				text = "The game does not let an addon equip a shield in a fight. AoE Farm places the fresh one ready, SWAP SHIELD shows, and your swap key or an ability macro equips it."
 			else
 				text = "The game does not let an addon equip a shield in a fight. When SWAP SHIELD shows, your swap key puts on the next fresh shield."
-				if not SwapKey() then text = text .. " |cffff4026You have no swap key yet: pick one above.|r" end
+				if not (SwapKey() or swap.hasMacro) then text = text .. " |cffff4026You have no swap key yet: pick one above.|r" end
 				if db.brokenWorn == false then text = text .. " An ability macro does it by itself once the shield is broken." end
 			end
 		elseif db.diag and db.diag.combatSwap and db.diag.combatSwap.ok then
@@ -2968,7 +2967,7 @@ RefreshWindow = function()
 		note = "No shield equipped and none in the bags."
 	elseif DirectOff() then
 		local key = SwapKey()
-		local press = key and ("|cffffffff" .. key .. "|r") or "your swap key (|cffff4026pick one under Shield swap|r)"
+		local press = key and ("|cffffffff" .. key .. "|r") or (swap.hasMacro and "your swap macro") or "your swap key (|cffff4026pick one under Shield swap|r)"
 		if db.stage and not StageOff() then
 			note = "In a fight the fresh shield is placed ready and " .. press .. " puts it on."
 		else
@@ -2977,9 +2976,9 @@ RefreshWindow = function()
 	elseif db.diag and db.diag.combatSwap and db.diag.combatSwap.ok then
 		note = "Swaps shields by itself, in a fight as well."
 	elseif not db.autoSwap then
-		note = "Automatic swap is off: SWAP SHIELD shows when it is time." .. (SwapKey() and "" or "  |cffff4026Pick a swap key under Shield swap|r.")
+		note = "Automatic swap is off: SWAP SHIELD shows when it is time." .. ((SwapKey() or swap.hasMacro) and "" or "  |cffff4026Pick a swap key under Shield swap|r.")
 	else
-		note = "Swaps shields by itself." .. (SwapKey() and "" or "  For the middle of a fight, |cffff4026pick a swap key under Shield swap|r.")
+		note = "Swaps shields by itself." .. ((SwapKey() or swap.hasMacro) and "" or "  For the middle of a fight, |cffff4026pick a swap key under Shield swap|r.")
 	end
 	local cost = PullWear()
 	if n > 0 and cost > 0 then note = format("A fight costs a shield up to %d durability.  ", cost) .. note end
@@ -3186,7 +3185,7 @@ function events.PLAYER_LOGIN()
 	end
 	C_Timer.After(8, function()             -- once the key bindings are certainly there
 		local known = db.diag and db.diag.combatSwap and db.diag.combatSwap.ok
-		if db.enabled and S.worn.isShield and not SwapKey() and not hasAbilityMacro and not known then
+		if db.enabled and S.worn.isShield and not SwapKey() and not hasAbilityMacro and not swap.hasMacro and not known then
 			Print("no swap key yet - pick one in /aoe > Shield swap. It is what puts the fresh shield on if the game refuses the automatic swap in the middle of a fight.")
 		end
 	end)

@@ -322,6 +322,9 @@ local function Login(saved, char)
 	if saved.v == nil then saved.v = 2 end                             -- settings of the current kind
 	if saved.stage == nil then saved.stage = false end                 -- the same
 	if saved.swapPct == nil then saved.swapPct = 3 end                 -- 3 of 100 points
+	if saved.wayV == nil then saved.wayV = 2 end                       -- ways of the current numbering
+	if saved.keyWay == nil then saved.keyWay = 2 end                   -- most tests look at the macro text ("/use")
+	if saved.keyWay == false then saved.keyWay = nil end               -- ... and ask for the default like this
 	AoEFarmDB, AoEFarmCharDB = saved, char
 	Load()
 	Fire("PLAYER_LOGIN")
@@ -876,7 +879,7 @@ do  -- what the game refused is found out again after a game patch, and only the
 	Login(saved)
 	eq(AoEFarmDB.combatBlocked, nil, "a new build: the swap by itself is tried again")
 	ok(AoEFarmDB.stageBlocked, "laying ready stays off where the game named what it blocked")
-	eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 1", "so the swap key keeps its list in that fight")
+	eq(AoEFarmSwapButton.attr.aoemt1, "0 1", "so the swap key keeps its list in that fight")
 	W.chat = {}
 	Combat(true); Wear(1); Advance(1.5)
 	ok(AoEFarmDB.combatBlocked, "refused again: remembered again")
@@ -1638,12 +1641,50 @@ do  -- what a press of the swap key in a fight came to is noted, and said when i
 	ok(Chat("has no fresh shield for this fight"), "and said")
 	Combat(false); Advance(2)
 
-	-- a game that does nothing with "/use" in a fight (WoW Forever 1.60.1): "/equip" is next
-	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockUse = true
-	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
-	eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 1", "the swap key starts with /use")
+	-- the swap key is an item button from the start: the way that works on WoW Forever 1.60.1
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = false })
+	local b = AoEFarmSwapButton
+	eq(b.attr.type, "item", "the swap key is an item button, without macro text")
+	eq(b.attr.item, nil, "that holds no item outside a fight")
+	eq(b.attr.aoemt1, "0 1", "its list names the bag slots")
+	eq(AoEFarmAuto.attr.type, "item", "the ability macro's button is one too")
+	PressAbility()
+	eq(W.outside, 0, "an ability press outside a fight uses no item")
 	Combat(true); Wear(1); Advance(1.5)
 	PressKey(); Advance(1)
+	eq(W.worn[17].cur, 100, "in a fight the press puts the fresh shield on")
+	eq(AoEFarmDB.diag.key.log[#AoEFarmDB.diag.key.log], "- (at once) -> ok", "which is logged")
+	eq(AoEFarmDB.keyWay, nil, "and the way stays")
+	Combat(false); Advance(2)
+	PressKey()
+	eq(W.outside, 0, "after the fight the button holds nothing again")
+	eq(b.attr.item, nil, "its item is taken away")
+	Merchant(true); PressKey(); PressAbility(); Merchant(false)
+	eq(#W.sold, 0, "so nothing can be sold at a merchant outside a fight")
+	NoErrors("no error with the item button")
+
+	-- a broken shield and the ability macro, with item buttons
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.brokenCounts = false
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = false })
+	Combat(true)
+	PressAbility(); PressAbility()
+	eq(W.worn[17].cur, 50, "a sound shield: ability presses change nothing")
+	Wear(0); Advance(1)
+	PressAbility(); Advance(1)
+	eq(W.worn[17].cur, 100, "a broken one: the next ability press puts the freshest shield on")
+	PressAbility(); PressAbility()
+	eq(W.worn[17].cur, 100, "and more presses change nothing")
+	Combat(false); Advance(2)
+	PressAbility()
+	eq(W.outside, 0, "outside a fight the ability button uses no item")
+
+	-- a game that does nothing with an item button in a fight: "/use" is next
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockItem = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = false })
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1)
+	eq(AoEFarmDB.diag.key.why, "not put on: item 0 1 (item 100)", "an item button without effect is noted")
 	eq(AoEFarmDB.keyWay, nil, "one press without effect changes nothing yet")
 	PressKey(); Advance(1)
 	eq(AoEFarmDB.keyWay, 2, "the second does: the next way is taken")
@@ -1651,69 +1692,54 @@ do  -- what a press of the swap key in a fight came to is noted, and said when i
 	eq(W.worn[17].cur, 1, "nothing was put on in that fight")
 	Combat(false); Advance(2)
 	eq(W.worn[17].cur, 100, "after the fight the addon swaps by itself")
-	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 2", "and the swap key's list is written with /equip")
+	eq(AoEFarmSwapButton.attr.type, "macro", "the swap key runs macro text now")
+	eq(AoEFarmSwapButton.attr.aoemt1, "/use [combat] 0 2", "its list is written with /use")
 	Combat(true); Wear(1); Advance(1.5)
 	PressKey(); Advance(1)
 	eq(W.worn[17].id, 101, "in the next fight the swap key puts the shield on that way")
 	eq(AoEFarmDB.keyRefused, nil, "nothing is called refused")
 	Combat(false); Advance(2)
 
-	-- neither macro command (WoW Forever 1.60.1 again): the button becomes an item button, without macro text
+	-- "/use" without effect as well: "/equip"; and with none left it is said once and remembered
 	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockUse = true; W.blockEquipLine = true
 	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 2 })
-	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 1", "the remembered way is used from the start")
 	Combat(true); Wear(1); Advance(1.5)
 	PressKey(); Advance(1); PressKey(); Advance(1)
-	eq(AoEFarmDB.keyWay, 3, "/equip without effect as well: the third way")
+	eq(AoEFarmDB.keyWay, 3, "/use without effect: the third way")
 	Combat(false); Advance(2)
-	local b = AoEFarmSwapButton
-	eq(b.attr.type, "item", "the swap key is an item button now")
-	eq(b.attr.item, nil, "that holds no item outside a fight")
-	eq(b.attr.aoemt1, "0 2", "its list names the bag slots")
-	PressKey(); PressAbility()
-	eq(W.outside, 0, "a press outside a fight uses no item")
-	Combat(true); Wear(1); Advance(1.5)
-	PressKey(); Advance(1)
-	eq(W.worn[17].id, 101, "in a fight the press puts the shield on")
-	eq(AoEFarmDB.diag.key.log[#AoEFarmDB.diag.key.log], "- (at once) -> ok", "which is logged")
-	Combat(false); Advance(2)
-	PressKey()
-	eq(W.outside, 0, "and after the fight the button holds nothing again")
-	eq(b.attr.item, nil, "its item is taken away")
-	Merchant(true); PressKey(); PressAbility(); Merchant(false)
-	eq(#W.sold, 0, "so nothing can be sold at a merchant outside a fight")
-	NoErrors("no error with the item button")
-
-	-- no way at all: said once, and remembered
-	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockItem = true
+	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 2", "the list is written with /equip")
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockEquipLine = true
 	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 3 })
-	Combat(true); Wear(1); Advance(1.5)
-	PressKey(); Advance(1)
-	eq(AoEFarmDB.diag.key.why, "not put on: item 0 1 (item 100)", "an item button without effect is noted")
-	PressKey(); Advance(1)
-	Combat(false); Advance(2)
 	Combat(true); Wear(1); Advance(1.5)
 	PressKey(); Advance(1); PressKey(); Advance(1)
 	eq(AoEFarmDB.keyRefused, true, "no way left: remembered")
 	ok(Chat("whatever the way"), "and said")
 	Combat(false); Advance(2)
 
-	-- the record of an earlier version already shows /use doing nothing: no second round of finding out
+	-- what 1.2.6 and earlier remembered was numbered in another order: it starts anew
 	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
-	Login({ stage = true, combatBlocked = "x", stageBlocked = "y",
-		diag = { build = "1.60.1 70938", key = { log = { "1 /use [combat] 0 3 -> not put on: /use [combat] 0 3 (item 13529)", "4  -> list used up" } } } })
-	eq(AoEFarmDB.keyWay, 2, "an earlier record of /use without effect is taken over")
-	eq(AoEFarmSwapButton.attr.aoemt1, "/equip [combat] 0 1", "so the list is written with /equip at once")
-	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
-	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 2,
-		diag = { build = "1.60.1 70938", key = { log = { "1 /use [combat] 0 3 -> not put on: /use [combat] 0 3 (item 13529)",
-			"1 /equip [combat] 0 3 -> not put on: /equip [combat] 0 3 (item 280063)" } } } })
-	eq(AoEFarmDB.keyWay, 3, "and one of /equip without effect leads on to the item button")
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = 3, keyRefused = true, wayV = 1,
+		diag = { build = "1.60.1 70938", key = { log = { "1 item 0 4 -> ok" } } } })
+	eq(AoEFarmDB.keyWay, nil, "an older record of the way is dropped")
+	eq(AoEFarmDB.keyRefused, nil, "with what was called refused")
+	eq(AoEFarmDB.diag.key.log, nil, "and the old log")
+	eq(AoEFarmSwapButton.attr.type, "item", "so the swap key is an item button")
 	local saved = AoEFarmDB
-	saved.diag.build = "1.60.0 70001"; saved.diag.key = nil
+	saved.keyWay = 3
+	saved.diag.build = "1.60.0 70001"
 	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
 	Login(saved)
-	eq(AoEFarmDB.keyWay, nil, "after a game patch it starts with /use again")
+	eq(AoEFarmDB.keyWay, nil, "after a game patch it starts with the item button again")
+
+	-- the swap macro counts as a way to press: the warning names it
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y", keyWay = false })
+	AoEFarm.MakeSwapMacro(); W.cursor = nil
+	Combat(true); Wear(1); Advance(1.5)
+	eq(AoEFarm.AlertText(), "SWAP SHIELD - PRESS YOUR SWAP MACRO", "no swap key, but the swap macro: the warning asks for it")
+	PressKey(); Advance(1)
+	eq(W.worn[17].cur, 100, "and its press puts the shield on")
+	Combat(false); Advance(2)
 
 	-- a game that does not run the button's snippet: the first shield still goes on, and it is noted
 	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
