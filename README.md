@@ -1,6 +1,6 @@
 # AoE Farm
 
-A small addon for **WoW Forever** (interface 16001) for shield AoE farming, built for a protection paladin. It takes the chores of the farm off your head: the shield that wears out, the bags that fill up, the dungeon that wants resetting, and the question whether the run is worth it.
+A small addon for **WoW Forever** (interface 16001) for shield AoE farming, built for a protection paladin. It takes the chores of the farm off your head: the shield that wears out, the bags that fill up, the dungeon that wants resetting, and the question whether the run is worth it. Free to use.
 
 ## Installing
 
@@ -104,6 +104,10 @@ What it does to your character and account, and when:
 - it binds the swap key **you** press in the settings, and refuses a key that already does something;
 - it makes a macro when **you** click *Make macro*;
 - it resets your dungeons when **you** click `RESET DUNGEON`.
+
+## Free to use
+
+AoE Farm is free: use it, share it, change it. The terms are the MIT license in `LICENSE`.
 
 ## Not in here
 
