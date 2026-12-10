@@ -7,10 +7,13 @@ What it does:
   * Shield swap: when the equipped shield is nearly worn out, the freshest shield from the bags
     is put on - by itself (can be switched off), or with a swap key picked in the window. In a
     fight, where the game may refuse an addon, the player's own key press does it.
-  * Bag tile: free bag slots. Gold tile: gold per hour from a ledger of what was looted.
+  * Bag tile: free bag slots. Gold tile: gold per hour from a ledger of what was looted,
+    repair bills taken off, the clock standing while AFK.
+  * Dungeon runs: how many of the five an hour are used, and what each run brought.
   * One warning line: swap or repair the shield, weapon nearly broken, bags full, not attacking.
   * Bag marks: the cheapest stacks in the bags carry their vendor value, what a vendor pays
-    nothing for carries a 0.
+    nothing for carries a 0. A keep list takes items out of that; grey items can be sold at
+    a merchant by themselves.
   * A Reset dungeon button for a minute after leaving a dungeon.
 
 /aoe opens the window with the session numbers and the settings.
@@ -18,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.1.0"
+local VERSION = "1.2.0"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -60,6 +63,11 @@ local DEFAULTS = {
 	warnAttack = true,    -- "NOT ATTACKING" in a fight
 	sound = true,         -- a sound with a new shield warning
 	showReset = true,     -- a "Reset dungeon" button for a minute after leaving one
+	netRepair = true,     -- repair bills come off the gold per hour
+	pauseAFK = true,      -- the session clock stands while AFK, and stood while logged out
+	countRuns = true,     -- count dungeon runs against the five an hour
+	runGold = true,       -- say what a dungeon run brought
+	sellJunk = false,     -- sell grey items when a merchant window opens
 	always = false,       -- show the tiles without a shield on
 	minimapButton = true,
 	locked = true,
@@ -84,6 +92,7 @@ local S = {                   -- what the last scan found
 	free = 0,                 -- free slots in ordinary bags
 	freeSlots = {},           -- ... and where they are: bag, slot, in bag order
 	inert = {},               -- a few stacks a "use" does nothing with (cloth, junk): bag, slot
+	junk = {},                -- grey stacks a merchant pays for: bag, slot, id, value
 	bagValue = 0,             -- vendor value of everything in the bags
 	wornValue = 0,            -- vendor value of everything worn
 	complete = false,         -- every item's data was there
@@ -215,7 +224,8 @@ local function ScanWorn()
 end
 
 local function ScanBags()
-	local spares, cheap, freeSlots, zero, counts, inert = {}, {}, {}, {}, {}, {}
+	local spares, cheap, freeSlots, zero, counts, inert, junk = {}, {}, {}, {}, {}, {}, {}
+	local keep = db.keep or {}          -- item ids the player keeps: never marked, never sold
 	local free, value, complete = 0, 0, true
 	local spellOf = (C_Item and C_Item.GetItemSpell) or GetItemSpell
 	for bag = 0, LAST_BAG do
@@ -252,9 +262,11 @@ local function ScanBags()
 							if cur and maxv and maxv > 0 and info.isBound then
 								spares[#spares + 1] = { bag = bag, slot = slot, id = id, link = link, icon = info.iconFileID, cur = cur, max = maxv }
 							end
+						elseif keep[id] then
+							-- on the keep list: no mark
 						elseif stack > 0 and not SKIP_CLASS[classID or -1]
 							and not (info.isBound and (classID == 2 or classID == 4)) then
-							cheap[#cheap + 1] = { bag = bag, slot = slot, link = link, icon = info.iconFileID, count = count, value = stack }
+							cheap[#cheap + 1] = { bag = bag, slot = slot, id = id, link = link, icon = info.iconFileID, count = count, value = stack }
 						elseif stack == 0 and classID ~= 12 and classID ~= 13 and id ~= 6948
 							and not (info.isBound and (classID == 2 or classID == 4)) then
 							-- worth nothing to a vendor (quest items, keys, the hearthstone and bound
@@ -263,6 +275,10 @@ local function ScanBags()
 							if not (type(quest) == "table" and (quest.isQuestItem or quest.questID)) then
 								zero[#zero + 1] = { bag = bag, slot = slot }
 							end
+						end
+						-- grey and worth something: what "sell junk" sells - never a bound item
+						if info.quality == 0 and stack > 0 and not info.isBound and not keep[id] then
+							junk[#junk + 1] = { bag = bag, slot = slot, id = id, value = stack }
 						end
 					end
 				end
@@ -287,7 +303,7 @@ local function ScanBags()
 	end
 	S.fresh = fresh
 	S.spares, S.cheap, S.zero, S.free, S.freeSlots, S.bagValue, S.bagCount = spares, cheap, zero, free, freeSlots, value, counts
-	S.inert = inert
+	S.inert, S.junk = inert, junk
 	return complete
 end
 
@@ -299,9 +315,13 @@ end
 -- by comparing what the character owns (bags and worn items together, so changing shields is
 -- no gain) and its coins with the look before - and it only counts while no merchant, mailbox,
 -- bank, trade or auction window is open.
+--
+-- Around the ledger: a repair bill paid at a merchant is taken off (its own switch), the clock
+-- stands while the player is AFK (its own switch), and dungeon runs are counted - against the
+-- five an hour the game allows, and for what each of them brought.
 -- ---------------------------------------------------------------------------------------------
 
-local Loot = { open = {}, quietUntil = 0, ROWS = 12 }
+local Loot = { open = {}, quietUntil = 0, ROWS = 12, KEEP_ROWS = 6, RUNS = 5, HOUR = 3600, SAME_RUN = 30 * 60 }
 
 function Loot.Away()                -- with a merchant, the mail, the bank, a trade, the auction house
 	return next(Loot.open) ~= nil or GetTime() < Loot.quietUntil
@@ -312,6 +332,130 @@ local function SessionActive()
 end
 
 local samples                      -- for the rate of the last minutes, see below
+
+function Loot.Elapsed(s)            -- the session clock: it stands while AFK
+	return max(0, ((db.pauseAFK and s.afk) or time()) - s.start - (s.away or 0))
+end
+
+function Loot.Total(s)              -- what the session brought: coins and loot, less the repairs
+	return s.coin + (s.itemValue or 0) - (db.netRepair and s.repair or 0)
+end
+
+function Loot.Skip(s, seconds)      -- time that does not count: AFK, logged out
+	if seconds <= 0 then return end
+	s.away = (s.away or 0) + seconds
+	for _, sample in ipairs(samples) do sample.t = sample.t + seconds end
+end
+
+function Loot.Afk()                 -- with every tick: does the clock stand?
+	local s = cdb.session
+	if not (s and s.coin) then return end
+	local afk = db.pauseAFK and not inCombat and UnitIsAFK and UnitIsAFK("player") and true or false
+	if afk and not s.afk then
+		s.afk = time()
+	elseif s.afk and not afk then
+		if db.pauseAFK then Loot.Skip(s, time() - s.afk) end
+		s.afk = nil
+	end
+end
+
+function Loot.Recount()             -- after a switch that changes what the session is worth
+	local s = cdb.session
+	if s and s.coin then s.now = Loot.Total(s) end
+	for i = #samples, 1, -1 do samples[i] = nil end
+end
+
+-- A repair: at an open merchant window the bill for repairing everything went down.
+function Loot.Repair()
+	local cost = (Loot.open.MERCHANT_SHOW and GetRepairAllCost) and Plain(GetRepairAllCost()) or nil
+	local before = Loot.bill
+	Loot.bill = cost
+	local s = cdb.session
+	if cost and before and cost < before and s and s.coin and db.enabled then
+		s.repair = (s.repair or 0) + (before - cost)
+		s.now = Loot.Total(s)
+	end
+end
+
+-- Dungeon runs. A run is counted when a dungeon is entered that is not the one just left:
+-- another one, or the same after a reset or after half an hour outside. It stops counting an
+-- hour after it was left. Kept for the character, also while the addon is switched off, so the
+-- number is right when it is switched on.
+function Loot.Runs()                -- how many count right now, and the seconds until one is free
+	local runs, now = cdb.runs or {}, time()
+	while runs[1] and runs[1].left and now - runs[1].left >= Loot.HOUR do table.remove(runs, 1) end
+	local full = runs[#runs - Loot.RUNS + 1]            -- an hour after this one was left, one is free
+	return #runs, full and full.left and (full.left + Loot.HOUR - now) or nil
+end
+
+function Loot.RunsText()            -- "3 of 5 dungeon runs this hour", and whether that is all of them
+	local n, free = Loot.Runs()
+	local text = format("%d of %d dungeon runs this hour", n, Loot.RUNS)
+	if n >= Loot.RUNS then
+		text = text .. (free and (", the next is free in " .. Clock(free)) or ", the next is free an hour after you leave")
+	end
+	return text, n >= Loot.RUNS
+end
+
+function Loot.Enter()               -- walked into a dungeon: a new run, or back into the last one?
+	local now = time()
+	local name, _, _, _, _, _, _, map
+	if GetInstanceInfo then name, _, _, _, _, _, _, map = GetInstanceInfo() end
+	local where = map or name or "?"
+	-- the wings of one dungeon (Scarlet Monastery) share its map id; the map of the entrance tells them apart
+	local wing = C_Map and C_Map.GetBestMapForUnit and Plain(C_Map.GetBestMapForUnit("player")) or nil
+	cdb.runs = cdb.runs or {}
+	local last = cdb.runs[#cdb.runs]
+	if last and last.where == where and (not (last.wing and wing) or last.wing == wing)
+		and not last.reset and now - (last.left or now) < Loot.SAME_RUN then
+		last.left = nil                 -- back inside the same one
+		last.wing = last.wing or wing
+		return
+	end
+	if last and not last.left then last.left = now end        -- never seen leaving
+	local s = cdb.session
+	local live = s and s.coin
+	cdb.runs[#cdb.runs + 1] = { at = now, where = where, wing = wing, sess = live and s.start or nil,
+		base = live and (s.coin + (s.itemValue or 0)) or 0 }
+	if db.enabled and db.countRuns then Print(Loot.RunsText() .. ".") end
+end
+
+function Loot.Leave(quiet)          -- walked out: what the run brought
+	local run = cdb.runs and cdb.runs[#cdb.runs]
+	if not run or run.left then return end
+	run.left = time()
+	local s = cdb.session
+	if not (s and s.coin) then return end
+	local g = s.coin + (s.itemValue or 0) - (run.sess == s.start and run.base or 0)
+	local d = run.left - run.at
+	if g <= 0 then return end           -- walked in and out again: no run to speak of
+	local sum = s.runs or { n = 0, g = 0, d = 0 }
+	s.runs = sum
+	if run.sid == s.start then          -- left once before (a corpse run): count it anew
+		sum.g, sum.d = sum.g - run.g, sum.d - run.d
+	else
+		sum.n = sum.n + 1
+	end
+	run.g, run.d, run.sid = g, d, s.start
+	sum.g, sum.d, sum.lastG, sum.lastD = sum.g + g, sum.d + d, g, d
+	if db.enabled and db.runGold and not quiet then
+		Print(format("that run: %s in %s", Money(g), Clock(d))
+			.. (sum.n > 1 and format(" (%d runs, on average %s in %s).", sum.n, Money(sum.g / sum.n), Clock(sum.d / sum.n)) or "."))
+	end
+end
+
+function Loot.WasReset()            -- the dungeons were reset: walking in again is a new run
+	local run = cdb.runs and cdb.runs[#cdb.runs]
+	if run and run.left then run.reset = true end
+end
+
+function Loot.RunLine()             -- for the loot page
+	local sum = cdb.session and cdb.session.runs
+	if not (sum and sum.n > 0) then return nil end
+	if sum.n == 1 then return format("1 dungeon run: %s in %s", Money(sum.g, true), Clock(sum.d)) end
+	return format("%d dungeon runs: on average %s in %s   -   the last: %s in %s", sum.n,
+		Money(sum.g / sum.n, true), Clock(sum.d / sum.n), Money(sum.lastG, true), Clock(sum.lastD))
+end
 local function StartSession()
 	cdb.session = { start = time(), seen = time(), xp = 0, coin = 0, items = {}, itemValue = 0, base = 0, now = 0 }
 	for i = #samples, 1, -1 do samples[i] = nil end
@@ -320,9 +464,10 @@ end
 function Loot.New()                 -- the player ends the session; the next fight starts a new one
 	local s = cdb.session
 	if s and s.coin then
-		local total = s.coin + (s.itemValue or 0)
-		Print(format("session ended: %s, %s looted, %s per hour. The next fight starts a new one.",
-			Clock(time() - s.start), Money(total), Money(total / max(60, time() - s.start) * 3600, true)))
+		local total, elapsed, looted = Loot.Total(s), Loot.Elapsed(s), s.coin + (s.itemValue or 0)
+		Print(format("session ended: %s, %s looted%s, %s per hour. The next fight starts a new one.",
+			Clock(elapsed), Money(looted), total < looted and (" (" .. Money(total) .. " after repairs)") or "",
+			Money(total / max(60, elapsed) * 3600, true)))
 	else
 		Print("no session running - the next fight starts one.")
 	end
@@ -369,14 +514,14 @@ local function UpdateSession()
 	s.seen = time()
 	local value, complete = Loot.Value(s)
 	if complete then s.itemValue = value end          -- else: the number waits for the item data
-	s.now = s.coin + (s.itemValue or 0)
+	s.now = Loot.Total(s)
 end
 
 -- What the gold per hour is made of: label, text, copper per hour.
 function Loot.Lines()
 	local s = cdb.session
 	if not (s and s.coin) then return { { "Starts with your first fight", "" } } end
-	local elapsed = max(60, time() - s.start)
+	local elapsed = max(60, Loot.Elapsed(s))
 	local items = s.itemValue or 0
 	local total = s.coin + items
 	local function Line(label, value, share)
@@ -384,19 +529,23 @@ function Loot.Lines()
 		if share and total > 0 then label = label .. format("  (%d%%)", floor(value / total * 100 + 0.5)) end
 		return { label, Money(perHour, true) .. " per hour", perHour }
 	end
-	return {
-		Line("Raw gold", s.coin, true),
-		Line("Loot at vendor price", items, true),
-		Line("Total", total),
-		{ "Looted in " .. Clock(time() - s.start), Money(total, true) },
-	}
+	local lines = { Line("Raw gold", s.coin, true), Line("Loot at vendor price", items, true) }
+	local repair = db.netRepair and s.repair or 0
+	if repair > 0 then
+		lines[3] = Line("Repairs", -repair)
+		lines[4] = Line("Left after repairs", total - repair)
+	else
+		lines[3] = Line("Total", total)
+	end
+	lines[#lines + 1] = { "Looted in " .. Clock(Loot.Elapsed(s)), Money(total, true) }
+	return lines
 end
 
 -- The rate over the last ten minutes, from a sample a minute (kept in memory only).
 samples = {}
 local function Sample()
 	local s = cdb.session
-	if not (s and s.now) then return end
+	if not (s and s.now) or s.afk then return end     -- no samples while the clock stands
 	local now = time()
 	local last = samples[#samples]
 	if last and now - last.t < 60 then return end
@@ -407,7 +556,7 @@ end
 local function RecentRate()        -- copper per hour, or nil before two minutes of samples
 	local s, first = cdb.session, samples[1]
 	if not (s and s.now and first) then return nil end
-	local elapsed = time() - first.t
+	local elapsed = ((db.pauseAFK and s.afk) or time()) - first.t
 	if elapsed < 120 then return nil end
 	return (s.now - first.worth) / elapsed * 3600
 end
@@ -415,7 +564,7 @@ end
 local function Rate()              -- copper per hour, or nil without a session
 	local s = cdb.session
 	if not (s and s.base and s.now) then return nil end
-	local elapsed = max(60, time() - s.start)
+	local elapsed = max(60, Loot.Elapsed(s))
 	return (s.now - s.base) / elapsed * 3600
 end
 
@@ -626,6 +775,7 @@ end
 
 local function Stage(target)                -- way 2: the fresh shield into the launch slot
 	if not launch or AtLaunch(target) then return end         -- nowhere to put it, or it is there
+	if Loot.open.MERCHANT_SHOW then return end                -- there a "use" would sell it
 	local now = GetTime()
 	if now - stage.at < 0.8 or now - stage.moved < 0.8 or stage.tries >= 3 or HandsTied() then return end
 	-- Whatever lies in the launch slot changes places with the shield, so this needs no free slot.
@@ -642,15 +792,17 @@ end
 -- In a fight the launch slot may only hold a shield that is waiting to be put on. Anything
 -- else - the worn-out shield that just came off, or loot - is moved out at once, because the
 -- secure buttons "use" whatever lies there. With full bags it changes places with a stack a
--- "use" does nothing with (cloth, junk), if there is one.
+-- "use" does nothing with (cloth, junk), if there is one. At an open merchant window a "use"
+-- sells: there even the shield that lies ready is taken out again, and nothing is harmless.
 local function KeepLaunchClear()
 	if not (launch and InCombatLockdown()) or StageOff() then return end
 	local info = C.GetContainerItemInfo(launch.bag, launch.slot)
-	if not info or Staged() then return end
+	local selling = Loot.open.MERCHANT_SHOW
+	if not info or (Staged() and not selling) then return end
 	local now = GetTime()
 	if now - stage.moved < 0.8 or now - stage.at < 0.8 or info.isLocked or HandsTied() then return end
 	local to = S.freeSlots[#S.freeSlots]
-	if not to then
+	if not to and not selling then
 		for _, it in ipairs(S.inert) do
 			if AtLaunch(it) then return end      -- what lies there is harmless already
 			to = to or it
@@ -695,6 +847,10 @@ local function SwapNow()            -- the player asks: /aoe swap, the window, t
 	swap.tries, swap.force = 0, true
 	if InCombatLockdown() and DirectOff() then
 		local key = SwapKey()
+		if Loot.open.MERCHANT_SHOW then
+			swap.force = nil
+			return Print("close the merchant window first: with it open, a key press would sell the shield.")
+		end
 		if CanStage() then
 			stage.tries = 0
 			if not Staged() then Stage(target) end
@@ -755,8 +911,22 @@ SecureHandlerWrapScript(keyButton, "OnClick", keyHeader, [[
 	self:SetAttribute("aoeidx", i)
 	self:SetAttribute("macrotext", self:GetAttribute("aoemt" .. i) or self:GetAttribute("aoelaunch") or "")
 ]])
+-- At an open merchant window a "use" sells what it points at. Nothing is laid ready while one
+-- is open in a fight (Stage, KeepLaunchClear); should a press still point at something - full
+-- bags, the key's own list - the merchant window is closed before the press acts.
+function swap.Guard(list)
+	if not (Loot.open.MERCHANT_SHOW and InCombatLockdown() and CloseMerchant) then return end
+	if (launch and C.GetContainerItemInfo(launch.bag, launch.slot)) or (list and stage.listed > 0) then
+		CloseMerchant()
+		Print("closed the merchant window: with it open, the key press would have sold an item.")
+	end
+end
 keyButton:SetScript("PreClick", function(_, _, down)
-	if down and db and db.enabled and not InCombatLockdown() then Safe(SwapNow) end
+	if not (down and db) then return end
+	if InCombatLockdown() then Safe(swap.Guard, true) elseif db.enabled then Safe(SwapNow) end
+end)
+autoButton:SetScript("PreClick", function()
+	if db then Safe(swap.Guard, false) end
 end)
 keyButton:SetScript("PostClick", function(_, _, down)
 	if not (down and db and InCombatLockdown()) then return end
@@ -1131,12 +1301,21 @@ do
 	fade:SetFromAlpha(1)
 	fade:SetToAlpha(0)
 	fade:SetDuration(0.6)
-	resetButton:SetScript("OnShow", function() pulse:Play() end)
 	resetButton:SetScript("OnHide", function() pulse:Stop() end)
 	local label = Text(resetButton, 13)
 	label:SetPoint("CENTER", 0, 1)
 	label:SetText("RESET DUNGEON")
 	label:SetTextColor(1, 1, 1)
+	local count = Text(resetButton, 9)                          -- the dungeon runs of the hour
+	count:SetPoint("CENTER", 0, -9)
+	count:SetTextColor(1, 1, 1)
+	resetButton.count = count
+	resetButton:SetScript("OnShow", function()
+		pulse:Play()
+		local runs = db and cdb and db.enabled and db.countRuns and Loot.Runs() or nil
+		label:SetPoint("CENTER", 0, runs and 5 or 1)
+		count:SetText(runs and format("%d of %d runs this hour", runs, Loot.RUNS) or "")
+	end)
 	local time = resetButton:CreateTexture(nil, "OVERLAY")      -- runs out with the minute
 	time:SetColorTexture(1, 1, 1, 0.9)
 	time:SetHeight(2)
@@ -1186,6 +1365,8 @@ local function ResetDungeon()
 	local n = Note("reset")
 	n.clicked = (n.clicked or 0) + 1
 	ResetInstances()                 -- the game says in chat what was reset
+	-- alone a reset always takes; in a group it can fail, and the chat line of the game tells
+	if not (IsInGroup and IsInGroup()) then Loot.WasReset() end
 end
 
 -- Walked out of a dungeon? Looked at when the world loads and with every tick, so it does not
@@ -1197,6 +1378,7 @@ local function TrackDungeon()
 		if not cdb.inDungeon then
 			local n = Note("reset")
 			n.entered, n.kind = (n.entered or 0) + 1, kind
+			if kind == "party" then Loot.Enter() end     -- raids do not count against the five an hour
 		end
 		cdb.inDungeon = true
 		if reset.till > 0 then HideReset() end
@@ -1211,8 +1393,15 @@ local function TrackDungeon()
 		n.left, n.last = (n.left or 0) + 1, why or "shown"
 		if not why then
 			reset.till = GetTime() + RESET_SECONDS
+			resetButton:Hide()                -- so that showing it writes the runs of the hour anew
 			resetButton:Show()
 			Print("you left the dungeon - click RESET DUNGEON, or type /aoe reset.")
+		end
+		local quiet = why == "login" or why == "ghost"     -- a ghost walks back in: the run goes on
+		Loot.Leave(quiet)
+		if db.enabled and db.countRuns and not quiet then
+			local text, full = Loot.RunsText()
+			if full then Print(text .. ".") end
 		end
 	end
 end
@@ -1251,6 +1440,8 @@ local function AlertText()
 		local target = Wanted(false)
 		local refused = inCombat and DirectOff()
 		if target and (not db.autoSwap or refused or swap.tries >= 6) then
+			-- at a merchant a key press would sell: nothing lies ready until the window is closed
+			if refused and Loot.open.MERCHANT_SHOW then return "SWAP SHIELD - CLOSE THE MERCHANT WINDOW" end
 			local key = SwapKey()
 			-- this fight the key points at nothing (laying ready was just refused, the list comes after it)
 			if key and refused and not CanStage() and stage.listed == 0 then key = nil end
@@ -1925,6 +2116,49 @@ local function Rescan()            -- settings that change what a scan returns
 	MarkSoon()
 end
 
+function Loot.Keep(id, on)          -- the keep list: never marked, never sold as junk
+	db.keep[id] = on and true or nil
+	local name, link = GetItemInfo(id)
+	Print((link or name or ("item " .. id)) .. (on and " is on the keep list: never marked, never sold as junk."
+		or " is off the keep list."))
+	Rescan()
+	RefreshWindow()
+end
+
+-- Selling junk: grey items that a merchant pays for, one stack at a time. By itself when a
+-- merchant window opens (its own switch, off to begin with), or on the player's click.
+function Loot.SellJunk(auto)
+	if Loot.selling then return end
+	if not Loot.open.MERCHANT_SHOW then return Print("that needs an open merchant window.") end
+	if InCombatLockdown() then
+		if not auto then Print("not in a fight.") end
+		return
+	end
+	ScanBags()
+	local queue, sold, worth = {}, 0, 0
+	for _, it in ipairs(S.junk) do queue[#queue + 1] = it end
+	if #queue == 0 then
+		if not auto then Print("no junk in the bags.") end
+		return
+	end
+	local function Next()
+		local it = table.remove(queue)
+		if not it or not Loot.open.MERCHANT_SHOW or InCombatLockdown() or HandsTied() then
+			Loot.selling = nil
+			if sold > 0 then Print(format("sold %d junk %s for %s.", sold, sold == 1 and "stack" or "stacks", Money(worth))) end
+			return
+		end
+		local info = C.GetContainerItemInfo(it.bag, it.slot)
+		if info and info.itemID == it.id and info.quality == 0 and not info.isLocked and not db.keep[it.id] then
+			C.UseContainerItem(it.bag, it.slot)
+			sold, worth = sold + 1, worth + it.value
+		end
+		C_Timer.After(0.15, function() Safe(Next) end)
+	end
+	Loot.selling = true
+	Next()
+end
+
 local minimapIcons
 local function ApplyMinimap()
 	if type(db.minimap) ~= "table" then db.minimap = {} end
@@ -2008,7 +2242,7 @@ local function BuildWindow()
 	end
 	local function Tab(name, label, x)
 		local t = CreateFrame("Button", nil, f)
-		t:SetSize(90, TABS_H)
+		t:SetSize(84, TABS_H)
 		t:SetPoint("TOPLEFT", x, -HEAD_H - 1)
 		t.label = WText(t, 12)
 		t.label:SetPoint("CENTER", 0, 0)
@@ -2030,9 +2264,22 @@ local function BuildWindow()
 		return page
 	end
 	local overview = Tab("overview", "Overview", PAD - 10)
-	local loot = Tab("loot", "Loot", PAD + 80)
-	local swapPage = Tab("swap", "Shield swap", PAD + 170)
-	local settings = Tab("settings", "Settings", PAD + 260)
+	local loot = Tab("loot", "Loot", PAD + 74)
+	local swapPage = Tab("swap", "Shield swap", PAD + 158)
+	local bagsPage = Tab("bags", "Bags", PAD + 242)
+	local settings = Tab("settings", "Settings", PAD + 326)
+	local function Tip(frame, ...)                 -- a tooltip of plain lines
+		local lines = { ... }
+		frame:SetScript("OnEnter", function()
+			if not GameTooltip then return end
+			GameTooltip:SetOwner(frame, "ANCHOR_TOP")
+			for _, line in ipairs(lines) do GameTooltip:AddLine(line, 1, 1, 1, true) end
+			GameTooltip:Show()
+		end)
+		frame:SetScript("OnLeave", function()
+			if GameTooltip then GameTooltip:Hide() end
+		end)
+	end
 
 	-- overview: the session
 	local sc = Card(overview, "SESSION")
@@ -2046,7 +2293,8 @@ local function BuildWindow()
 	f.earned:SetPoint("TOPLEFT", INNER / 3, -34)
 	f.time = Stat(sc, "TIME")
 	f.time:SetPoint("TOPLEFT", INNER / 3 * 2, -34)
-	f.sub = WText(sc, 11, 0.55, 0.58, 0.64)        -- two lines
+	f.sessionCard = sc
+	f.sub = WText(sc, 11, 0.55, 0.58, 0.64)        -- two lines, a third for the dungeon runs
 	f.sub:SetWidth(INNER - 20)
 	f.sub:SetSpacing(3)
 	f.sub:SetPoint("BOTTOMLEFT", 10, 8)
@@ -2064,6 +2312,8 @@ local function BuildWindow()
 	f.lootTotal:SetPoint("TOPLEFT", INNER / 3 * 2, -34)
 	f.lootSub = OneLine(WText(lc, 11, 0.55, 0.58, 0.64), INNER - 20)
 	f.lootSub:SetPoint("TOPLEFT", 10, -86)
+	f.lootRuns = OneLine(WText(lc, 11, 0.55, 0.58, 0.64), INNER - 20)     -- what the dungeon runs brought
+	f.lootRuns:SetPoint("TOPLEFT", 10, -104)
 	f.lootRows = {}
 	for i = 1, Loot.ROWS do
 		local row = CheapRow(lc, i)
@@ -2099,9 +2349,17 @@ local function BuildWindow()
 	cc:SetPoint("TOPLEFT", hc, "BOTTOMLEFT", 0, -8)
 	local hint = WText(cc, 10, 0.45, 0.48, 0.54)
 	hint:SetPoint("TOPRIGHT", -10, -10)
-	hint:SetText("drop these first when the bags are full")
+	hint:SetText("drop these first - click one to keep it unmarked")
 	f.cheapRows = {}
-	for i = 1, MAX_CHEAP_ROWS do f.cheapRows[i] = CheapRow(cc, i) end
+	for i = 1, MAX_CHEAP_ROWS do
+		local row = CheapRow(cc, i)
+		row:EnableMouse(true)
+		row:SetScript("OnMouseUp", function()
+			if row.id then Click(); Safe(Loot.Keep, row.id, true) end
+		end)
+		Tip(row, "Click: keep it", "It goes on the keep list (Bags tab): never marked, never sold as junk.")
+		f.cheapRows[i] = row
+	end
 	f.cheapNone = WText(cc, 12, 0.55, 0.58, 0.64)
 	f.cheapNone:SetPoint("TOPLEFT", 10, -30)
 	f.cheapNone:SetText("Nothing with a vendor price.")
@@ -2172,8 +2430,9 @@ local function BuildWindow()
 	f.StopKeyPick = f.keyPick.Stop
 	f.swapHeight = shield:GetHeight() + fight:GetHeight() + 8
 
-	local bags = Card(settings, "BAGS")
-	bags:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -8)
+	-- the page for the bags: the marks, the keep list, the junk
+	local bags = Card(bagsPage, "BAG MARKS")
+	bags:SetPoint("TOPLEFT", 0, 0)
 	Rows(bags, 5)
 	At(Toggle(bags, "Mark the cheapest stacks with their vendor value", "markCheap", MarkSoon, INNER - 20), bags, L, 1)
 	At(Stepper(bags, "How many stacks to mark and to list", "markCount", 1, MAX_CHEAP_ROWS, Rescan, INNER - 20), bags, L, 2)
@@ -2183,8 +2442,67 @@ local function BuildWindow()
 	At(Choice(bags, "Look", "zeroStyle", MARK.styles, MarkSoon, COL_W), bags, L, 5).needs = "markZero"
 	At(Choice(bags, "Colour", "zeroColor", MARK.zeroColors, MarkSoon, COL_W), bags, R, 5).needs = "markZero"
 
+	local keep = Card(bagsPage, "KEEP LIST")
+	keep:SetPoint("TOPLEFT", bags, "BOTTOMLEFT", 0, -8)
+	local keepLabel = WText(keep, 12)
+	keepLabel:SetPoint("TOPLEFT", L, -32)
+	keepLabel:SetText("Never marked, never sold as junk")
+	local function Dropped()                       -- an item from the bags, dropped on the box
+		local kind, id = GetCursorInfo()
+		if kind ~= "item" or not id then return Print("pick an item up from your bags and drop it on this box.") end
+		ClearCursor()                              -- it goes back to where it was
+		Loot.Keep(id, true)
+	end
+	local drop = FlatButton(keep, "drop an item here", 150, Dropped)
+	drop:SetPoint("TOPRIGHT", -10, -29)
+	drop:SetScript("OnReceiveDrag", function() Safe(Dropped) end)
+	f.keepRows = {}
+	for i = 1, Loot.KEEP_ROWS do
+		local row = CheapRow(keep, i)
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", 10, -56 - (i - 1) * 20)
+		row.rank:SetText("")
+		row.value:SetText("take off")
+		row.value:SetTextColor(0.45, 0.48, 0.54)
+		row:EnableMouse(true)
+		row:SetScript("OnMouseUp", function()
+			if row.id then Click(); Safe(Loot.Keep, row.id, false) end
+		end)
+		Tip(row, "Click: take it off the keep list")
+		f.keepRows[i] = row
+	end
+	f.keepNote = WText(keep, 11, 0.55, 0.58, 0.64)
+	f.keepNote:SetWidth(INNER - 20)
+	f.keepNote:SetJustifyV("TOP")
+	f.keepNote:SetSpacing(3)
+	f.keepAt = 0                                   -- the list scrolls with the mouse wheel
+	keep:EnableMouseWheel(true)
+	keep:SetScript("OnMouseWheel", function(_, delta)
+		f.keepAt = max(0, (f.keepAt or 0) - delta * 2)
+		Safe(RefreshWindow)
+	end)
+	f.keepCard, f.keepDrop = keep, drop
+
+	local merchant = Card(bagsPage, "AT THE MERCHANT")
+	merchant:SetPoint("TOPLEFT", keep, "BOTTOMLEFT", 0, -8)
+	Rows(merchant, 2)
+	At(Toggle(merchant, "Sell junk (grey items) when a merchant window opens", "sellJunk", nil, INNER - 20), merchant, L, 1)
+	f.junkNote = OneLine(WText(merchant, 11, 0.55, 0.58, 0.64), INNER - 20 - 120)
+	f.junkNote:SetPoint("TOPLEFT", merchant, "TOPLEFT", L, -28 - 24 - 5)
+	local sell = FlatButton(merchant, "Sell junk now", 110, function() Loot.SellJunk() end)
+	sell:SetPoint("TOPRIGHT", merchant, "TOPRIGHT", -10, -28 - 24 - 1)
+	f.bagsHeight = bags:GetHeight() + merchant:GetHeight() + 2 * 8
+
+	local session = Card(settings, "SESSION AND DUNGEON RUNS")
+	session:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -8)
+	Rows(session, 4)
+	At(Toggle(session, "Take repair bills off the gold per hour", "netRepair", Loot.Recount, INNER - 20), session, L, 1)
+	At(Toggle(session, "Stop the session clock while you are AFK or logged out", "pauseAFK", Loot.Afk, INNER - 20), session, L, 2)
+	At(Toggle(session, "Count dungeon runs (the game allows 5 an hour)", "countRuns", nil, INNER - 20), session, L, 3)
+	At(Toggle(session, "Say what each dungeon run brought", "runGold", nil, INNER - 20), session, L, 4)
+
 	local warn = Card(settings, "WARNINGS")
-	warn:SetPoint("TOPLEFT", bags, "BOTTOMLEFT", 0, -8)
+	warn:SetPoint("TOPLEFT", session, "BOTTOMLEFT", 0, -8)
 	Rows(warn, 3)
 	At(Toggle(warn, "Shield: swap / repair", "warnShield", nil, COL_W), warn, L, 1)
 	At(Toggle(warn, "Weapon nearly broken", "warnWeapon", nil, COL_W), warn, R, 1)
@@ -2202,7 +2520,7 @@ local function BuildWindow()
 	local slash = WText(general, 11, 0.45, 0.48, 0.54)
 	slash:SetPoint("TOPLEFT", general, "TOPLEFT", R, -32)
 	slash:SetText("/aoe help: all chat commands")
-	f.settingsHeight = tiles:GetHeight() + bags:GetHeight() + warn:GetHeight() + general:GetHeight() + 3 * 8
+	f.settingsHeight = tiles:GetHeight() + session:GetHeight() + warn:GetHeight() + general:GetHeight() + 3 * 8
 
 	f.RefreshWidgets = function()
 		for _, w in ipairs(f.widgets) do
@@ -2231,12 +2549,17 @@ RefreshWindow = function()
 		local list, n = {}, 0
 		if s and s.coin then
 			local items = s.itemValue or 0
+			local repair = db.netRepair and s.repair or 0
+			local elapsed = Loot.Elapsed(s)
+			local hourly = 3600 / max(60, elapsed)
 			f.lootCoin.value:SetText(Money(s.coin, true))
 			f.lootItems.value:SetText(Money(items, true))
-			f.lootTotal.value:SetText(Money(s.coin + items, true))
-			local lines = Loot.Lines()
-			f.lootSub:SetText(format("Per hour: %s raw gold + %s loot = %s   (%s)",
-				Money(lines[1][3], true), Money(lines[2][3], true), Money(lines[3][3], true), Clock(time() - s.start)))
+			f.lootTotal.value:SetText(Money(s.coin + items - repair, true))
+			f.lootTotal.caption:SetText(repair > 0 and "AFTER REPAIRS" or "TOTAL")
+			f.lootSub:SetText(format("Per hour: %s gold + %s loot%s = %s   (%s)",
+				Money(s.coin * hourly, true), Money(items * hourly, true),
+				repair > 0 and (" - " .. Money(repair * hourly, true) .. " repairs") or "",
+				Money((s.coin + items - repair) * hourly, true), Clock(elapsed)))
 			for id, count in pairs(s.items) do
 				local name, link, _, _, _, _, _, _, _, icon, price = GetItemInfo(id)
 				list[#list + 1] = { link = link or name or ("item " .. id), icon = icon, count = count,
@@ -2248,12 +2571,18 @@ RefreshWindow = function()
 			end)
 		else
 			f.lootCoin.value:SetText("-"); f.lootItems.value:SetText("-"); f.lootTotal.value:SetText("-")
+			f.lootTotal.caption:SetText("TOTAL")
 			f.lootSub:SetText(db.enabled and "Starts with your first fight." or "AoE Farm is switched off.")
 		end
+		local runLine = db.runGold and s and s.coin and Loot.RunLine() or nil
+		f.lootRuns:SetText(runLine or "")
+		local top = runLine and 126 or 108             -- where the list begins
 		local first = max(0, min(f.lootAt or 0, #list - Loot.ROWS))     -- scrolled this far
 		f.lootAt = first
 		for i = 1, Loot.ROWS do
 			local item, row = list[first + i], f.lootRows[i]
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", 10, -top - (i - 1) * 20)
 			if item then
 				n = i
 				row.icon.tex:SetTexture(item.icon)
@@ -2265,15 +2594,15 @@ RefreshWindow = function()
 			end
 		end
 		f.lootMore:ClearAllPoints()
-		f.lootMore:SetPoint("TOPLEFT", f.lootCard, "TOPLEFT", 10, -108 - n * 20 - 2)
+		f.lootMore:SetPoint("TOPLEFT", f.lootCard, "TOPLEFT", 10, -top - n * 20 - 2)
 		if #list > Loot.ROWS then
 			f.lootMore:SetText(format("%d - %d of %d kinds, most valuable first. Mouse wheel: the rest.", first + 1, first + n, #list))
 		elseif n == 0 then
 			f.lootMore:SetText((s and s.coin) and "No items looted yet." or "")
 		else
-			f.lootMore:SetText("At vendor price. Selling, repairing or banking changes nothing.")
+			f.lootMore:SetText("At vendor price. Selling or banking it changes nothing.")
 		end
-		local cardH = 108 + n * 20 + 24
+		local cardH = top + n * 20 + 24
 		f.lootCard:SetHeight(cardH)
 		f:SetHeight(chrome + cardH)
 		return
@@ -2300,9 +2629,55 @@ RefreshWindow = function()
 		f:SetHeight(chrome + (tonumber(f.settingsHeight) or 500))
 		return
 	end
+	if f.page == "bags" then
+		local list = {}
+		for id in pairs(db.keep) do
+			local name, link, _, _, _, _, _, _, _, icon = GetItemInfo(id)
+			list[#list + 1] = { id = id, name = name or "", link = link or name or ("item " .. id), icon = icon }
+		end
+		table.sort(list, function(a, b)
+			if a.name ~= b.name then return a.name < b.name end
+			return a.id < b.id
+		end)
+		local first = max(0, min(f.keepAt or 0, #list - Loot.KEEP_ROWS))
+		f.keepAt = first
+		local n = 0
+		for i = 1, Loot.KEEP_ROWS do
+			local item, row = list[first + i], f.keepRows[i]
+			row.id = item and item.id or nil
+			if item then
+				n = i
+				row.icon.tex:SetTexture(item.icon)
+				row.name:SetText(item.link)
+				row:Show()
+			else
+				row:Hide()
+			end
+		end
+		f.keepNote:ClearAllPoints()
+		f.keepNote:SetPoint("TOPLEFT", f.keepCard, "TOPLEFT", 10, -56 - n * 20 - 2)
+		if #list == 0 then
+			f.keepNote:SetText("Nothing on it yet. Drop an item from your bags on the box, or click a stack under \"Cheapest in the bags\" on the Overview.")
+		elseif #list > Loot.KEEP_ROWS then
+			f.keepNote:SetText(format("%d - %d of %d. Mouse wheel: the rest. Click one to take it off the list.", first + 1, first + n, #list))
+		else
+			f.keepNote:SetText("Click one to take it off the list.")
+		end
+		local keepH = 56 + n * 20 + 2 + (#list == 0 and 30 or 14) + 8
+		f.keepCard:SetHeight(keepH)
+		local worth = 0
+		for _, it in ipairs(S.junk) do worth = worth + it.value end
+		f.junkNote:SetText(#S.junk > 0 and format("%d junk %s in the bags, worth %s", #S.junk, #S.junk == 1 and "stack" or "stacks", Money(worth, true))
+			or "No junk in the bags.")
+		f:SetHeight(chrome + (tonumber(f.bagsHeight) or 250) + keepH + 8)
+		return
+	end
 
 	-- the session
 	local s = cdb.session
+	local sessionH = 120
+	f.earned.caption:SetText("LOOTED")
+	f.time.caption:SetText("TIME")
 	if not db.enabled then
 		f.rate.value:SetText("off"); f.earned.value:SetText("-"); f.time.value:SetText("-")
 		f.rate.value:SetTextColor(1, 0.25, 0.15)
@@ -2312,7 +2687,9 @@ RefreshWindow = function()
 		local line = format("%d bag slots free   -   bags worth %s at a vendor", S.free, Money(S.bagValue, true))
 		local above                                  -- the first of the two lines
 		if s and s.base and s.now then
-			local elapsed = time() - s.start
+			local elapsed = Loot.Elapsed(s)
+			if db.netRepair and (s.repair or 0) > 0 then f.earned.caption:SetText("AFTER REPAIRS") end
+			if db.pauseAFK and s.afk then f.time.caption:SetText("TIME - PAUSED, AFK") end
 			f.rate.value:SetText(Money(Rate() or 0, true))
 			local recent = RecentRate()
 			if recent then above = "Last 10 min: " .. Money(recent, true) .. " per hour" end
@@ -2327,8 +2704,14 @@ RefreshWindow = function()
 			f.rate.value:SetText("-"); f.earned.value:SetText("-"); f.time.value:SetText("-")
 			above = "Starts with your first fight."
 		end
+		if db.countRuns then                         -- a third line: the dungeon runs of the hour
+			local text, full = Loot.RunsText()
+			line = line .. "\n" .. (full and ("|cffff4026" .. text .. "|r") or text)
+			sessionH = 138
+		end
 		f.sub:SetText(above and (above .. "\n" .. line) or line)
 	end
+	f.sessionCard:SetHeight(sessionH)
 
 	-- the shields: the worn one first, then the bags, freshest first
 	local w = S.worn
@@ -2389,6 +2772,7 @@ RefreshWindow = function()
 		if i > MAX_CHEAP_ROWS then break end
 		m = i
 		local row = f.cheapRows[i]
+		row.id = item.id
 		row.icon.tex:SetTexture(item.icon)
 		row.name:SetText((item.link or "?") .. (item.count > 1 and ("  x" .. item.count) or ""))
 		row.value:SetText(Money(item.value))
@@ -2399,7 +2783,7 @@ RefreshWindow = function()
 	local cheapH = 28 + max(1, m) * 20 + 8
 	f.cheapCard:SetHeight(cheapH)
 
-	f:SetHeight(chrome + 120 + 8 + shieldH + 8 + cheapH)
+	f:SetHeight(chrome + sessionH + 8 + shieldH + 8 + cheapH)
 end
 
 local function ToggleWindow()
@@ -2419,6 +2803,12 @@ Loot.Open = function()             -- a click on the gold tile: the loot page
 	if window:IsShown() and window.page == "loot" then return window:Hide() end
 	window:Show()
 	window.ShowPage("loot")
+end
+
+Loot.Bags = function()             -- /aoe keep: the page with the keep list
+	if not window then BuildWindow() end
+	window:Show()
+	window.ShowPage("bags")
 end
 
 -- Move mode: the window steps aside, the tiles get a handle to drag and a Done button.
@@ -2507,6 +2897,8 @@ end
 local function Tick()
 	if not db then return end
 	if cdb.session then cdb.session.seen = time() end
+	Loot.Afk()
+	if Loot.open.MERCHANT_SHOW then Loot.Repair() end
 	Sample()
 	CheckShield()
 	TrackDungeon()
@@ -2531,10 +2923,19 @@ function events.PLAYER_LOGIN()
 		db.freshBetween = false
 	end
 	db.v = 2
+	if type(db.keep) ~= "table" then db.keep = {} end
+	if type(INSTANCE_RESET_SUCCESS) == "string" then      -- "%s has been reset.", as a pattern
+		Loot.resetText = "^" .. INSTANCE_RESET_SUCCESS:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d%%%$s", ".+"):gsub("%%s", ".+") .. "$"
+	end
 	local d = Diag()
 	d.version = VERSION
 	d.build = GetBuildInfo and table.concat({ GetBuildInfo() }, " ", 1, 2) or nil
 	if cdb.session and (not cdb.session.coin or time() - (cdb.session.seen or 0) > SESSION_GAP) then cdb.session = nil end
+	if cdb.session then                     -- the time logged out is no time farmed
+		local s = cdb.session
+		if db.pauseAFK then Loot.Skip(s, time() - (s.afk or s.seen or time())) end
+		s.afk = nil
+	end
 	Loot.quietUntil = GetTime() + 5         -- the first looks after logging in are no loot
 	Loot.Coins()
 	inCombat = InCombatLockdown() and true or false
@@ -2564,16 +2965,28 @@ end
 
 events.BAG_UPDATE_DELAYED = ScanSoon
 events.GET_ITEM_INFO_RECEIVED = function() if not S.complete then ScanSoon() end end
-events.PLAYER_MONEY = function() Loot.Coins(); ScanSoon() end
+events.PLAYER_MONEY = function() Loot.Coins(); Loot.Repair(); ScanSoon() end
+events.CHAT_MSG_SYSTEM = function(text)     -- "<dungeon> has been reset.": the next entry is a new run
+	if type(text) ~= "string" or (issecretvalue and issecretvalue(text)) or not Loot.resetText then return end
+	local fine, hit = pcall(string.find, text, Loot.resetText)
+	if fine and hit then Loot.WasReset() end
+end
 do
 	for show, closed in pairs({ MERCHANT_SHOW = "MERCHANT_CLOSED", MAIL_SHOW = "MAIL_CLOSED", BANKFRAME_OPENED = "BANKFRAME_CLOSED",
 		TRADE_SHOW = "TRADE_CLOSED", AUCTION_HOUSE_SHOW = "AUCTION_HOUSE_CLOSED" }) do
 		events[show] = function()
 			FullScan()                          -- what was looted up to now still counts
 			Loot.open[show] = true
+			if show == "MERCHANT_SHOW" then
+				Loot.bill = nil
+				Loot.Repair()                   -- the repair bill as it stands
+				CheckShield()                   -- in a fight: nothing may lie ready for a key press here
+				if db.enabled and db.sellJunk then Loot.SellJunk(true) end
+			end
 		end
 		events[closed] = function()
 			Loot.open[show] = nil
+			if show == "MERCHANT_SHOW" then Loot.bill = nil end
 			Loot.quietUntil = max(Loot.quietUntil, GetTime() + 2)
 			ScanSoon()
 		end
@@ -2591,6 +3004,7 @@ events.BAG_UPDATE = function(bag) if launch and bag == launch.bag then LaunchWat
 events.ITEM_LOCK_CHANGED = function() LaunchWatch() end
 
 function events.UPDATE_INVENTORY_DURABILITY()
+	Loot.Repair()
 	ScanWorn()
 	TrackWear()
 	if not inCombat then ScanSoon() end   -- a repair changes the shields in the bags as well
@@ -2711,6 +3125,17 @@ SlashCmdList.AOEFARM = function(msg)
 	elseif msg:find("^macro") then
 		local spell = raw:sub(6):match("^%s*(.-)%s*$")
 		if spell == "" then Safe(MakeSwapMacro) else Safe(MakeAbilityMacro, spell) end
+	elseif msg == "sell" then
+		Safe(Loot.SellJunk)
+	elseif msg:find("^keep") then
+		local what = raw:sub(5):match("^%s*(.-)%s*$")
+		local id = tonumber(what:match("item:(%d+)")) or (what ~= "" and GetItemInfoInstant(what)) or nil
+		if id then
+			Safe(Loot.Keep, id, not db.keep[id])
+		else
+			if what ~= "" then Print("no item of that name: shift-click it from your bags into the chat line behind /aoe keep.") end
+			Safe(Loot.Bags)
+		end
 	elseif msg == "move" then
 		Safe(SetMoveMode, db.locked)
 	elseif msg == "retry" then
@@ -2726,6 +3151,8 @@ SlashCmdList.AOEFARM = function(msg)
 			"/aoe retry - try the automatic swap in a fight again",
 			"/aoe new - end the session; the next fight starts a new one",
 			"/aoe reset - reset the dungeon",
+			"/aoe sell - at a merchant: sell the grey items",
+			"/aoe keep - the keep list; /aoe keep [item] puts an item on it or takes it off",
 			"/aoe move - drag the tiles, the warning line and the reset button",
 		}) do Print(line) end
 	end
@@ -2734,4 +3161,4 @@ end
 -- For the tests.
 AoEFarm = { S = S, swap = swap, stage = stage, Wanted = Wanted, Staged = Staged, Launch = function() return launch end,
 	Money = Money, Rate = Rate, RecentRate = RecentRate, PullWear = PullWear, AlertText = AlertText, BindSwapKey = BindSwapKey,
-	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, AlertBox = alert.box, LootLines = Loot.Lines, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }
+	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, AlertBox = alert.box, LootLines = Loot.Lines, Loot = Loot, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }

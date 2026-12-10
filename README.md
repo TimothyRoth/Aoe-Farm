@@ -28,7 +28,7 @@ That is all. Everything else works by itself, and every part has its own switch.
 | --- | --- |
 | Shield | Durability left in percent, green / yellow / red, with a bar underneath. The small `+2` is the number of fresh shields still in your bags (a spare that is itself nearly worn out does not count). |
 | Bag | Free bag slots. Yellow from 5, red from 2. |
-| Coin | What you loot per hour, coins and items together (items at vendor price): `12g` in gold colour, `1.2k` from a thousand gold, or `45s` in silver while it is under one gold. `-` until the first fight. Hover for the split into raw gold and loot; click for the list of what you looted. |
+| Coin | What you loot per hour, coins and items together (items at vendor price), less what you paid for repairs: `12g` in gold colour, `1.2k` from a thousand gold, or `45s` in silver while it is under one gold. `-` until the first fight. Hover for the split into raw gold, loot and repairs; click for the list of what you looted. |
 
 **Shield swap.** When the equipped shield is down to 1%, the freshest shield from your bags is put on by itself, on the spot. If you like, the swap can come earlier between fights, so the shield does not run out in the middle of the next pull: switch on *Swap earlier between fights* (off by default) and set its percentage (25% to begin with; it then needs a spare that is at least 10 durability fresher). Both percentages are yours to set; the first is never as late as 0. With the automatic swap switched off nothing is swapped by itself: the `SWAP SHIELD` line shows at the same moments and your swap key does it. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
 
@@ -41,12 +41,17 @@ Outside a fight the swap key simply puts on the freshest shield.
 
 **Reset dungeon.** When you walk out of a dungeon, a pulsing green `RESET DUNGEON` button pops up beside the tiles for a minute, and a chat line says so. One click resets, without a question. Right-click to dismiss it. It does not show inside a dungeon, to a ghost, or when you are in a group you do not lead. `/aoe reset` does the same at any time. In move mode the button can be dragged to its own place.
 
+**Dungeon runs.** The game lets you start five dungeon runs an hour. AoE Farm counts them: a chat line when you walk in (`3 of 5 dungeon runs this hour`), a line on the Overview, and the same under the label of the `RESET DUNGEON` button. At five it turns red and says when the next run is free. A run is counted when you enter a dungeon that is not the one you just left: another dungeon or another wing, the same one after a reset, or the same one after half an hour outside. Raids do not count. Walking back in without a reset (a corpse run) is the same run. A run stops counting one hour after you left it. The count is kept for the character and is as good as what AoE Farm saw: runs on another character, or before it was installed, are not in it. (Runs are noted even while the addon is switched off, so the number is right when you switch it back on.)
+
+**Gold per run.** When you walk out, chat says what the run brought and how long it took (`that run: 14g 20s in 0:11:20`), from the second run on with the average. The *Loot* page shows the same for the session. A run in which nothing was looted is left out.
+
 **One warning line** in the middle of the screen (it can be dragged elsewhere in move mode), only when something needs you:
 
 - `SWAP SHIELD - <key>` - press your swap key: the fresh shield is waiting for it (or automatic swap is off)
 - `SWAP SHIELD - PRESS YOUR MACRO` - the same, when you have an ability macro and no swap key
 - `SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS` - in a fight without a swap key: right-click the fresh shield in your bags, and pick a key after the fight
 - `SWAP SHIELD - PICK A KEY: /AOE` - outside a fight without a swap key
+- `SWAP SHIELD - CLOSE THE MERCHANT WINDOW` - in a fight with a merchant window open: there a key press would sell the shield, so nothing is placed ready until the window is closed
 - `LAST SHIELD - REPAIR` / `SHIELD BROKEN - REPAIR` - nothing fresh left in the bags
 - `SHIELDS LOW - REPAIR` - between fights: all your shields together no longer last a fight like your last ones
 - `WEAPON NEARLY BROKEN` - main hand at 10% or less (a broken weapon means no parry)
@@ -60,17 +65,22 @@ The shield warnings come with a sound (it has its own switch).
 - **The cheapest stacks** carry their vendor value in the corner (`39c`, `2s`) - what it costs you to throw that stack away when the bags are full. By default a frame, red for the cheapest, then orange, then yellow. Counted by the vendor price of the whole stack. How many are marked (1 to 8, 3 by default) is yours to set; the same number is listed on the Overview. Left out on purpose: shields, soulbound gear, consumables, bags, reagents, ammunition, quest items and keys.
 - **What has no vendor price** carries a `0`, by default with a blue glow: a vendor pays nothing for it. That does not make it worthless - a lockbox or a token has no vendor price either - it only tells you that selling is not what it is for. Quest items, keys, the hearthstone and soulbound gear are left alone.
 
+**Keep list.** What you put on it is never marked and never sold as junk - cloth you keep for bandages, an item you collect. Three ways to put an item on it: click its row under *Cheapest in the bags* on the Overview, drop it from your bags on the box on the *Bags* tab, or type `/aoe keep` and shift-click the item. The *Bags* tab lists what is kept; a click on an entry takes it off again. The list is shared by your characters.
+
+**Selling junk.** *Sell junk now* on the *Bags* tab (or `/aoe sell`) sells every grey item a merchant pays for, while a merchant window is open; chat says how many stacks and for how much. With *Sell junk when a merchant window opens* switched on (it is off to begin with) that happens by itself. Never sold: anything that is not grey, anything bound to you, anything on the keep list. Nothing is sold in a fight.
+
 Works with EllesmereUI Bags and the standard bags.
 
 ## Using it
 
 Everything a chat command does is also a button or switch in the window; the commands are only a shortcut. `/aoefarm` works in place of `/aoe`.
 
-- `/aoe` - the window, with four tabs:
-  - *Overview*: gold per hour (whole session and last 10 minutes), looted, time, every shield with its durability bar, the cheapest stacks.
-  - *Loot*: how much of the gold per hour is raw gold and how much is loot at vendor price, and what you looted this session with count and value, most valuable first (the mouse wheel scrolls the list; a click on the coin tile opens this page).
+- `/aoe` - the window, with five tabs:
+  - *Overview*: gold per hour (whole session and last 10 minutes), looted, time, the dungeon runs of the hour, every shield with its durability bar, the cheapest stacks.
+  - *Loot*: how much of the gold per hour is raw gold and how much is loot at vendor price, what repairs took, what the dungeon runs brought, and what you looted this session with count and value, most valuable first (the mouse wheel scrolls the list; a click on the coin tile opens this page).
   - *Shield swap*: when to swap, the swap key, the macros.
-  - *Settings*: tiles, bag marks, warnings and the rest.
+  - *Bags*: the bag marks, the keep list, selling junk.
+  - *Settings*: tiles, session and dungeon runs, warnings and the rest.
 - The whole addon on or off: the switch in the window's header, `/aoe on`, `/aoe off` and `/aoe toggle`, a key (*Options > Keybindings > AddOns > AoE Farm on/off*), or a right-click on the minimap button. Off means off: nothing shown, swapped, marked or counted.
 - Minimap button: left-click opens the window, right-click switches the addon on or off. (It needs the button library another addon brings along, Plater for example; it can be switched off in the settings.)
 - `/aoe swap` - put on the freshest shield now (*Swap now* on the Overview).
@@ -79,6 +89,8 @@ Everything a chat command does is also a button or switch in the window; the com
 - `/aoe retry` - forget what the game refused in a fight and try the automatic swap there again (*Try automatic again* on the *Shield swap* tab).
 - `/aoe new` - end the session; chat says what it brought, and the next fight starts a new one (*New session* on the Overview and the Loot page).
 - `/aoe reset` - reset the dungeon (*Reset dungeon now* in the settings).
+- `/aoe sell` - at a merchant: sell the grey items (*Sell junk now* on the *Bags* tab).
+- `/aoe keep` - the *Bags* tab with the keep list; `/aoe keep [item]` (shift-click the item) puts it on the list or takes it off (the box and the entries on the *Bags* tab).
 - `/aoe move` - move mode (*Move the tiles* in the settings).
 - `/aoe help` - the list of commands in chat.
 
@@ -94,13 +106,17 @@ AoE Farm finds out by itself what the game allows and uses the first way that wo
 
 The *Shield swap* tab says in a sentence which of these the game currently allows.
 
-**The ready slot.** The slot the fresh shield is placed in is the last free slot of your bags, chosen as each fight starts, and only while at least two slots are free. Your swap key and ability macros "use" what lies there, and only in a fight. AoE Farm keeps it safe: the worn-out shield that comes off, or loot that lands there, is moved to another free slot at once; with full bags it changes places with a stack a key press can do nothing with (cloth, junk). Only if your bags are completely full of things that can be used or equipped can that not be done - the `BAGS FULL` warning is the moment to make room. One more thing to know: with a merchant window open in the middle of a fight, "using" an item sells it, so do not press your swap key or ability macros while trading under attack. The whole way can be switched off (*Place the fresh shield ready for your key press*).
+**The ready slot.** The slot the fresh shield is placed in is the last free slot of your bags, chosen as each fight starts, and only while at least two slots are free. Your swap key and ability macros "use" what lies there, and only in a fight. AoE Farm keeps it safe: the worn-out shield that comes off, or loot that lands there, is moved to another free slot at once; with full bags it changes places with a stack a key press can do nothing with (cloth, junk). Only if your bags are completely full of things that can be used or equipped can that not be done - the `BAGS FULL` warning is the moment to make room. The whole way can be switched off (*Place the fresh shield ready for your key press*).
+
+**At a merchant under attack.** With a merchant window open, "using" an item sells it. So while one is open in a fight, nothing is placed ready, a shield that already lies ready is taken out of the slot again, and the warning reads `SWAP SHIELD - CLOSE THE MERCHANT WINDOW`; close it and the shield is placed ready as usual. Should a key press still point at an item (full bags, or the swap key going through its own list), AoE Farm closes the merchant window itself before the press acts, and says so in chat.
 
 ## How the gold per hour is counted
 
-AoE Farm keeps a ledger of what you loot: the coins that come in, and how many of each item. Gold per hour is that ledger - raw gold plus the items at vendor price - divided by the time since the session's first fight. So:
+AoE Farm keeps a ledger of what you loot: the coins that come in, and how many of each item. Gold per hour is that ledger - raw gold plus the items at vendor price, less the repair bills - divided by the time since the session's first fight. So:
 
-- selling to a vendor changes nothing, and neither does a repair, the bank, the mail, a trade, the auction house or throwing something away: what you looted stays looted;
+- selling to a vendor changes nothing, and neither does the bank, the mail, a trade, the auction house or throwing something away: what you looted stays looted;
+- a repair bill you pay at a merchant is taken off, because it is what the farm costs: the tile, the Overview (`AFTER REPAIRS`) and the Loot page show what is left. Everything the merchant repairs counts, the spare shields in your bags included, and so does damage from before the session. *Take repair bills off the gold per hour* in the settings switches that off; then the bill is ignored as before;
+- the clock stands while you are flagged AFK, and the time you were logged out does not count (*Stop the session clock while you are AFK or logged out*; a fight is never AFK). The game flags you after about five minutes without input, so those minutes still count;
 - items count at vendor price (cloth or a blue you sell at the auction house is worth more than shown);
 - anything that comes in while a merchant, mailbox, bank, trade or auction window is open is not loot and is not counted;
 - quest rewards count, and so does something you craft (the materials were counted when you looted them).
@@ -117,12 +133,11 @@ What it does to your character and account, and when:
 - in a fight it may move a shield into the ready slot, and whatever else lies there out of it;
 - it binds the swap key **you** press in the window, and refuses a key that already does something;
 - it makes a macro when **you** click *Make macro*;
-- it resets your dungeons when **you** click `RESET DUNGEON`.
+- it resets your dungeons when **you** click `RESET DUNGEON`;
+- it sells grey items at a merchant when **you** click *Sell junk now*, or by itself once you switched that on;
+- an item you drop on the keep list's box goes straight back to its place in your bags;
+- in a fight, your swap key or ability macro closes an open merchant window if the press would otherwise sell an item.
 
 ## Free to use
 
 AoE Farm is free: use it, share it, change it. The terms are the MIT license in `LICENSE`.
-
-## Not in here
-
-How many dungeon runs you have left this hour (5 per hour): NovaInstanceTracker shows that.

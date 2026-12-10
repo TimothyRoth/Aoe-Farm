@@ -14,13 +14,14 @@ local function eq(a, b, name)
 end
 
 -- ---- the world -----------------------------------------------------------------------------
-local ITEMS = {   -- id -> name, equipLoc, classID, price, bindType
+local ITEMS = {   -- id -> name, equipLoc, classID, price, bindType, quality (1 unless given)
 	[100] = { "Crest of Retribution", "INVTYPE_SHIELD", 4, 30000, 1 },
 	[101] = { "Barrier Shield", "INVTYPE_SHIELD", 4, 25000, 1 },
 	[102] = { "Unbound Shield", "INVTYPE_SHIELD", 4, 20000, 2 },
 	[103] = { "Dented Buckler", "INVTYPE_SHIELD", 4, 100, 0 },
 	[200] = { "Linen Cloth", "", 7, 13, 0 },
-	[201] = { "Broken Fang", "", 15, 80, 0 },
+	[201] = { "Broken Fang", "", 15, 80, 0, 0 },
+	[208] = { "Cracked Bone", "", 15, 50, 0, 0 },
 	[202] = { "Healing Potion", "", 0, 5, 0 },
 	[203] = { "Quest Thing", "", 12, 0, 0 },
 	[204] = { "Green Sword", "INVTYPE_WEAPON", 2, 9000, 2 },
@@ -39,6 +40,7 @@ local function Reset()
 		blockPickup = false, blockEquip = false, equipDoesNothing = false, moveDoesNothing = false, uncached = {},
 		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
 		inside = false, resets = 0, grouped = false, leader = false,
+		merchant = false, afk = false, repairCost = 0, sold = {}, map = 189,
 	}
 end
 Reset()
@@ -48,7 +50,7 @@ local function Put(bag, slot, id, count, extra)
 	W.bags[bag].items[slot] = it
 end
 local function Link(id) return "[" .. ITEMS[id][1] .. "]#" .. id end
-local function IdOf(link) return type(link) == "number" and link or tonumber(link:match("#(%d+)$")) end
+local function IdOf(link) return type(link) == "number" and link or tonumber(link:match("#(%d+)$") or link:match("item:(%d+)")) end
 
 -- ---- widgets -------------------------------------------------------------------------------
 local frames, byName = {}, {}
@@ -158,7 +160,8 @@ function debugstack() return "" end
 -- ---- game API ------------------------------------------------------------------------------
 function GetItemInfoInstant(id)
 	id = IdOf(id)
-	local it = ITEMS[id]
+	local it = id and ITEMS[id]
+	if not it then return nil end
 	return id, "type", "sub", it[2], 1, it[3], 0
 end
 function GetItemInfo(link)
@@ -178,7 +181,16 @@ C_Container = {
 		local it = W.bags[bag] and W.bags[bag].items[slot]
 		if not it then return nil end
 		return { itemID = it.id, stackCount = it.count, hyperlink = Link(it.id), isBound = it.bound, iconFileID = 134400,
-			isLocked = it.locked, hasNoValue = ITEMS[it.id][4] == 0 }
+			isLocked = it.locked, hasNoValue = ITEMS[it.id][4] == 0, quality = ITEMS[it.id][6] or 1 }
+	end,
+	UseContainerItem = function(bag, slot)  -- with a merchant window open: sold
+		local it = W.bags[bag] and W.bags[bag].items[slot]
+		if not it then return end
+		if not W.merchant then W.used[#W.used + 1] = it.id; return end
+		W.bags[bag].items[slot] = nil
+		W.sold[#W.sold + 1] = it.id
+		W.money = W.money + ITEMS[it.id][4] * it.count
+		Fire("PLAYER_MONEY"); Fire("BAG_UPDATE", bag); Fire("BAG_UPDATE_DELAYED")
 	end,
 	GetContainerItemDurability = function(bag, slot)
 		local it = W.bags[bag].items[slot]
@@ -224,7 +236,21 @@ function EquipCursorItem(slot)
 	DoEquip(c.bag, c.slot)
 end
 function ClearCursor() W.cursor = nil end
-function GetCursorInfo() return W.cursor and "item" or nil end
+function GetCursorInfo()
+	if not W.cursor then return nil end
+	local it = W.bags[W.cursor.bag].items[W.cursor.slot]
+	return "item", it and it.id
+end
+function GetRepairAllCost() return W.repairCost, true end
+function CloseMerchant()
+	if not W.merchant then return end
+	W.merchant = false
+	Fire("MERCHANT_CLOSED")
+end
+function UnitIsAFK() return W.afk end
+function GetInstanceInfo() return "Scarlet Monastery", "party", 1, "", 5, 0, false, W.map end
+INSTANCE_RESET_SUCCESS = "%s has been reset."
+C_Map = { GetBestMapForUnit = function() return W.wing end }
 function SpellIsTargeting() return false end
 function IsInventoryItemLocked() return false end
 function GetInventoryItemID(_, slot) return W.worn[slot] and W.worn[slot].id end
@@ -307,7 +333,10 @@ local function RunMacro(text)        -- "/use [combat] <bag> <slot>" lines, as t
 		if W.combat then
 			bag, slot = tonumber(bag), tonumber(slot)
 			local it = W.bags[bag].items[slot]
-			if it and it.max and ITEMS[it.id][2] == "INVTYPE_SHIELD" then DoEquip(bag, slot)
+			if it and W.merchant then                  -- a "use" at a merchant sells
+				W.sold[#W.sold + 1] = it.id
+				W.bags[bag].items[slot] = nil
+			elseif it and it.max and ITEMS[it.id][2] == "INVTYPE_SHIELD" then DoEquip(bag, slot)
 			elseif it then W.used[#W.used + 1] = it.id end
 		end
 	end
@@ -324,7 +353,13 @@ local function PressKey()            -- the secure swap button, as the game runs
 	end
 end
 local function PressAbility()        -- a macro of the player's: /click AoEFarmAuto LeftButton 1
-	RunMacro(AoEFarmAuto.attr.macrotext)
+	local b = AoEFarmAuto
+	if b.scripts.PreClick then b.scripts.PreClick(b, "LeftButton", true) end
+	RunMacro(b.attr.macrotext)
+end
+local function Merchant(on)          -- a merchant window opens or closes
+	W.merchant = on
+	Fire(on and "MERCHANT_SHOW" or "MERCHANT_CLOSED")
 end
 local function Chat(pattern)
 	for _, m in ipairs(W.chat) do if m:find(pattern) then return true end end
@@ -507,7 +542,7 @@ Fire("PLAYER_MONEY"); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
 eq(s.now, 28000, "selling the loot changes nothing")
 W.money = W.money - 5000                                -- repair
 Fire("PLAYER_MONEY"); Advance(0.3)
-eq(s.now, 28000, "a repair bill changes nothing")
+eq(s.now, 28000, "money spent at the merchant changes nothing")
 Put(0, 3, 206, 20)                                      -- bought back
 W.money = W.money - 8000
 Fire("PLAYER_MONEY"); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
@@ -1107,6 +1142,330 @@ AoEFarmWindow.ShowPage("settings"); Advance(1)
 ok(AoEFarmWindow.height < 620, "and the settings page fits a small screen (" .. tostring(AoEFarmWindow.height) .. ")")
 SlashCmdList.AOEFARM("")
 NoErrors("no error on the new pages")
+
+
+-- ---- 1.2.0: repairs, AFK, dungeon runs, the keep list, junk, and the merchant in a fight ----
+do  -- a repair bill comes off the gold per hour
+	Reset(); Shields()
+	Login()
+	local A = AoEFarm
+	Combat(true); Combat(false)
+	Advance(1800)
+	W.money = W.money + 30000; Fire("PLAYER_MONEY"); Advance(0.3)
+	local s = AoEFarmCharDB.session
+	W.repairCost = 3000; Fire("UPDATE_INVENTORY_DURABILITY"); W.repairCost = 8000; Fire("UPDATE_INVENTORY_DURABILITY"); Advance(0.3)
+	eq(s.repair, nil, "away from a merchant nothing is a repair")
+	Merchant(true)
+	W.money = W.money - 8000; Fire("PLAYER_MONEY")
+	W.repairCost = 0; Fire("UPDATE_INVENTORY_DURABILITY"); Advance(0.3)
+	eq(s.repair, 8000, "a repair bill paid at a merchant is noted")
+	eq(s.now, 22000, "and comes off what the session brought")
+	eq(s.coin, 30000, "the ledger of what was looted stays as it is")
+	W.money = W.money - 500; Fire("PLAYER_MONEY"); Advance(0.3)
+	eq(s.repair, 8000, "buying something is no repair")
+	Merchant(false); Advance(3)
+	local lines = A.LootLines()
+	ok(lines[3][1]:find("Repairs") and lines[4][1]:find("after repairs"), "the split names the repairs and what is left")
+	ok(lines[3][3] < 0, "as a cost per hour")
+	local rate = A.Rate()
+	ok(rate > 42000 and rate < 45000, "gold per hour is what is left: about 4g 40s  (" .. tostring(rate) .. ")")
+	SlashCmdList.AOEFARM(""); AoEFarmWindow.ShowPage("loot"); Advance(1)
+	eq(AoEFarmWindow.lootTotal.caption.text, "AFTER REPAIRS", "the loot page says so")
+	ok(AoEFarmWindow.lootSub.text:find("repairs"), "and shows the repairs per hour")
+	AoEFarmWindow.ShowPage("overview"); Advance(1)
+	eq(AoEFarmWindow.earned.caption.text, "AFTER REPAIRS", "and the overview")
+	AoEFarmDB.netRepair = false; A.Loot.Recount(); Advance(1)
+	eq(s.now, 30000, "switched off: repairs are not taken off")
+	eq(AoEFarmWindow.earned.caption.text, "LOOTED", "and the overview says looted again")
+	eq(#A.LootLines(), 4, "nor listed in the split")
+	AoEFarmDB.netRepair = true; A.Loot.Recount()
+	eq(s.now, 22000, "switched on again: taken off again")
+	SlashCmdList.AOEFARM("new")
+	ok(Chat("after repairs"), "the end of the session names what is left after repairs")
+	SlashCmdList.AOEFARM("")
+	NoErrors("no error around repairs")
+end
+
+do  -- the clock stands while AFK, and stood while logged out
+	Reset(); Shields()
+	Login()
+	local A = AoEFarm
+	Combat(true); Combat(false)
+	Advance(600)
+	W.money = W.money + 10000; Fire("PLAYER_MONEY"); Advance(0.3)
+	local s = AoEFarmCharDB.session
+	local before = A.Rate()
+	W.afk = true; Advance(1200)
+	ok(s.afk ~= nil, "AFK is noticed")
+	ok(math.abs(A.Rate() - before) < before * 0.01, "while AFK the gold per hour stands  (" .. A.Rate() .. " / " .. before .. ")")
+	SlashCmdList.AOEFARM(""); Advance(1)
+	ok(AoEFarmWindow.time.caption.text:find("PAUSED"), "and the overview says the clock is paused")
+	W.afk = false; Advance(1)
+	eq(s.afk, nil, "back: the clock runs")
+	ok(s.away >= 1199 and s.away <= 1201, "the AFK time does not count  (" .. tostring(s.away) .. ")")
+	ok(math.abs(A.Rate() - before) < before * 0.01, "so the gold per hour is where it was")
+	eq(AoEFarmWindow.time.caption.text, "TIME", "and the overview shows the time again")
+	SlashCmdList.AOEFARM("")
+	W.afk = true; Advance(5)
+	Combat(true); Advance(1)
+	eq(s.afk, nil, "a fight is not AFK, whatever the flag says")
+	Combat(false); W.afk = false; Advance(1)
+	local away = s.away
+	AoEFarmDB.pauseAFK = false
+	W.afk = true; Advance(600); W.afk = false; Advance(1)
+	eq(s.away, away, "switched off: AFK time counts like any other")
+	ok(A.Rate() < before * 0.7, "and the gold per hour sinks")
+	AoEFarmDB.pauseAFK = true
+	local keptDB, keptChar = AoEFarmDB, AoEFarmCharDB
+	Fire("PLAYER_LOGOUT")
+	W.clock = W.clock + 600                         -- ten minutes logged out
+	Login(keptDB, keptChar)
+	ok(AoEFarmCharDB.session and AoEFarmCharDB.session.away >= away + 599, "ten minutes logged out do not count either")
+	NoErrors("no error around AFK")
+end
+
+do  -- dungeon runs: five an hour, and what each brought
+	local function Zone(inside) W.inside = inside; Fire("PLAYER_ENTERING_WORLD", false, false) end
+	Reset(); Shields()
+	Login()
+	local A = AoEFarm
+	local rb = A.ResetButton
+	Advance(6)
+	eq(select(1, A.Loot.Runs()), 0, "no dungeon run to begin with")
+	Zone(true)
+	ok(Chat("1 of 5 dungeon runs this hour"), "walking into a dungeon counts a run and says so")
+	Advance(6)                                      -- past the loading screen, where nothing counts as loot
+	Combat(true); Combat(false)
+	W.money = W.money + 50000; Fire("PLAYER_MONEY"); Advance(300)
+	Zone(false)
+	ok(Chat("that run: 5"), "walking out says what the run brought")
+	ok(rb.shown and rb.count.text:find("1 of 5"), "the reset button shows the runs of the hour  (" .. tostring(rb.count.text) .. ")")
+	Zone(true)
+	eq(select(1, A.Loot.Runs()), 1, "back in without a reset: the same run")
+	Advance(6)
+	W.money = W.money + 10000; Fire("PLAYER_MONEY"); Advance(60)
+	Zone(false)
+	eq(AoEFarmCharDB.session.runs.n, 1, "still one run in the session")
+	eq(AoEFarmCharDB.session.runs.g, 60000, "which brought 6g in all")
+	rb.scripts.OnClick(rb, "LeftButton")
+	Zone(true)
+	eq(select(1, A.Loot.Runs()), 2, "after a reset it is a new run")
+	Advance(6)
+	W.money = W.money + 20000; Fire("PLAYER_MONEY"); Advance(120)
+	Zone(false)
+	eq(AoEFarmCharDB.session.runs.n, 2, "two runs in the session")
+	eq(AoEFarmCharDB.session.runs.lastG, 20000, "the second brought 2g")
+	ok(Chat("2 runs, on average 4"), "and the chat line gives the average")
+	Fire("CHAT_MSG_SYSTEM", "Scarlet Monastery has been reset.")       -- reset by other means
+	Zone(true)
+	eq(select(1, A.Loot.Runs()), 3, "a reset by other means is seen in the system message")
+	Zone(false)
+	W.map = 229; Zone(true)
+	eq(select(1, A.Loot.Runs()), 4, "another dungeon is a new run without a reset")
+	Zone(false)
+	Advance(31 * 60)
+	Zone(true)
+	eq(select(1, A.Loot.Runs()), 5, "and so is the same one after half an hour outside")
+	ok(Chat("5 of 5 dungeon runs this hour, the next is free in 0:"), "the fifth says that it is the last, and when the next is free")
+	SlashCmdList.AOEFARM(""); Advance(1)
+	ok(AoEFarmWindow.sub.text:find("5 of 5 dungeon runs"), "the overview shows the runs of the hour")
+	eq(AoEFarmWindow.sessionCard.height, 138, "on a line of its own")
+	AoEFarmWindow.ShowPage("loot"); Advance(1)
+	ok(AoEFarmWindow.lootRuns.text:find("2 dungeon runs: on average"), "the loot page shows what the runs brought  (" .. tostring(AoEFarmWindow.lootRuns.text) .. ")")
+	AoEFarmDB.runGold = false; Advance(1)
+	eq(AoEFarmWindow.lootRuns.text, "", "switched off: not shown")
+	AoEFarmDB.runGold = true
+	AoEFarmWindow.ShowPage("overview")
+	local said = #W.chat
+	Zone(false)
+	ok(W.chat[#W.chat]:find("the next is free in 0:") and #W.chat > said, "walking out of the fifth says it once more")
+	local n, free = A.Loot.Runs()
+	ok(n == 5 and free and free > 0 and free <= 3600, "which is when the oldest run of the hour falls out  (" .. tostring(free) .. ")")
+	Advance(free + 1)
+	eq(select(1, A.Loot.Runs()), 4, "then one is free again")
+	Advance(3600)
+	eq(select(1, A.Loot.Runs()), 0, "an hour after the last one was left, none counts")
+	AoEFarmDB.countRuns = false; Advance(1)
+	ok(not AoEFarmWindow.sub.text:find("dungeon runs"), "switched off: no line on the overview")
+	eq(AoEFarmWindow.sessionCard.height, 120, "and the card is as small as before")
+	local chatBefore = #W.chat
+	Zone(true)
+	for i = chatBefore + 1, #W.chat do ok(not W.chat[i]:find("dungeon runs"), "nor a chat line") end
+	eq(select(1, A.Loot.Runs()), 1, "the run is still noted, so the number is right when switched on again")
+	SlashCmdList.AOEFARM("")
+	AoEFarmDB.countRuns = true
+	Zone(false); Advance(3700)
+	Zone(true); Advance(6)
+	Combat(true); Combat(false)
+	W.money = W.money + 5000; Fire("PLAYER_MONEY"); Advance(10)
+	W.grouped, W.leader = true, true
+	Zone(false)
+	rb.scripts.OnClick(rb, "LeftButton")            -- in a group the reset can fail: only the game's line counts
+	Zone(true)
+	eq(select(1, A.Loot.Runs()), 1, "in a group a reset click alone makes no new run")
+	W.grouped, W.leader = false, false
+	W.wing = 304; Zone(false); Zone(true)
+	eq(select(1, A.Loot.Runs()), 1, "the same wing, now that its map is known: the same run")
+	W.wing = 305; Zone(false); Zone(true)
+	eq(select(1, A.Loot.Runs()), 2, "another wing of the same dungeon is a new run")
+	local said = #W.chat
+	W.dead = true; Zone(false)                      -- died inside and released
+	for i = said + 1, #W.chat do ok(not W.chat[i]:find("that run"), "a ghost leaving is no end of the run") end
+	W.dead = false; Zone(true)
+	eq(select(1, A.Loot.Runs()), 2, "and walking back in goes on with it")
+	NoErrors("no error around dungeon runs")
+end
+
+do  -- the keep list
+	Reset(); Shields(); Put(0, 3, 200, 3); Put(0, 4, 201, 1); Put(1, 2, 206, 20); Put(0, 5, 207, 1)
+	Login()
+	local A = AoEFarm
+	eq(A.S.cheap[1] and A.S.cheap[1].id, 200, "the cheapest stack is the linen")
+	eq(#A.S.zero, 1, "and one stack has no vendor price")
+	A.Loot.Keep(200, true)
+	ok(Chat("Linen Cloth.*on the keep list"), "an item is put on the keep list, with a chat line")
+	eq(A.S.cheap[1] and A.S.cheap[1].id, 201, "and is no longer among the cheapest")
+	SlashCmdList.AOEFARM("keep item:207")
+	eq(#A.S.zero, 0, "/aoe keep with an item does the same for what has no vendor price")
+	SlashCmdList.AOEFARM("keep item:207")
+	eq(#A.S.zero, 1, "and once more takes it off")
+	SlashCmdList.AOEFARM("keep")
+	ok(AoEFarmWindow.shown and AoEFarmWindow.page == "bags", "/aoe keep opens the Bags page")
+	Advance(1)
+	local row = AoEFarmWindow.keepRows[1]
+	ok(row.shown and row.name.text:find("Linen Cloth"), "which lists what is kept")
+	ok(not AoEFarmWindow.keepRows[2].shown, "and nothing else")
+	ok(AoEFarmWindow.height > 300 and AoEFarmWindow.height < 620, "the Bags page fits a small screen (" .. tostring(AoEFarmWindow.height) .. ")")
+	row.scripts.OnMouseUp(row)
+	eq(AoEFarmDB.keep[200], nil, "a click on a kept item takes it off")
+	eq(A.S.cheap[1] and A.S.cheap[1].id, 200, "and it is marked again")
+	W.cursor = { bag = 1, slot = 2 }                 -- the player drags the Runecloth onto the box
+	AoEFarmWindow.keepDrop.scripts.OnReceiveDrag(AoEFarmWindow.keepDrop)
+	eq(AoEFarmDB.keep[206], true, "an item dropped on the box is kept")
+	eq(W.cursor, nil, "and goes back to its place")
+	ok(W.bags[1].items[2] and W.bags[1].items[2].id == 206, "untouched")
+	AoEFarmWindow.ShowPage("overview"); Advance(1)
+	local cheapRow = AoEFarmWindow.cheapRows[1]
+	cheapRow.scripts.OnMouseUp(cheapRow)
+	eq(AoEFarmDB.keep[200], true, "a click on a stack under Cheapest in the bags keeps it")
+	SlashCmdList.AOEFARM("")
+	local keptDB = AoEFarmDB
+	Login(keptDB)
+	eq(AoEFarm.S.cheap[1] and AoEFarm.S.cheap[1].id, 201, "the keep list survives a reload")
+	NoErrors("no error around the keep list")
+end
+
+do  -- selling junk
+	Reset(); Shields()
+	Put(0, 3, 201, 2); Put(0, 4, 208, 1); Put(0, 5, 200, 3); Put(0, 6, 201, 1, { bound = true }); Put(0, 7, 207, 1)
+	Login()
+	local A = AoEFarm
+	eq(#A.S.junk, 2, "two grey stacks a merchant pays for")
+	Combat(true); Combat(false)
+	W.money = W.money + 1000; Fire("PLAYER_MONEY"); Advance(0.3)
+	local s = AoEFarmCharDB.session
+	local worth = s.now
+	Merchant(true); Advance(2)
+	eq(#W.sold, 0, "switched off to begin with: a merchant window sells nothing")
+	SlashCmdList.AOEFARM("sell"); Advance(2)
+	eq(#W.sold, 2, "/aoe sell sells the grey stacks")
+	ok(Chat("sold 2 junk stacks for 2"), "and says what they brought")
+	ok(W.bags[0].items[5] and W.bags[0].items[6] and W.bags[0].items[7], "nothing else is sold: not white, not bound, not without a price")
+	eq(W.bags[0].items[1] and W.bags[0].items[1].id, 100, "and no shield")
+	Merchant(false); Advance(3)
+	eq(s.now, worth, "selling changes nothing in the ledger")
+	SlashCmdList.AOEFARM("sell")
+	ok(Chat("needs an open merchant window"), "without a merchant window it says what it needs")
+	AoEFarmDB.sellJunk = true
+	Put(0, 3, 201, 5); Put(0, 4, 208, 2); Fire("BAG_UPDATE_DELAYED"); Advance(6)
+	A.Loot.Keep(208, true)
+	Merchant(true); Advance(2)
+	eq(#W.sold, 3, "switched on: the merchant window sells the junk by itself")
+	ok(W.bags[0].items[4] and W.bags[0].items[4].id == 208, "but nothing from the keep list")
+	Merchant(false); Advance(3)
+	A.Loot.Keep(208, false)
+	Combat(true)
+	Merchant(true); Advance(2)
+	eq(#W.sold, 3, "nothing is sold in a fight")
+	Merchant(false); Combat(false); Advance(3)
+	SlashCmdList.AOEFARM("off"); Advance(0.5)
+	Merchant(true); Advance(2)
+	eq(#W.sold, 3, "nor while the addon is switched off")
+	Merchant(false); Advance(3)
+	SlashCmdList.AOEFARM("on"); Advance(0.5)
+	SlashCmdList.AOEFARM("keep"); Advance(1)
+	ok(AoEFarmWindow.junkNote.text:find("1 junk stack in the bags"), "the Bags page says how much junk there is  (" .. tostring(AoEFarmWindow.junkNote.text) .. ")")
+	SlashCmdList.AOEFARM("")
+	NoErrors("no error around selling junk")
+end
+
+do  -- a merchant window in the middle of a fight: no key press sells anything
+	Reset(); Shields(); W.blockEquip = true; W.key = "F5"
+	Login({ stage = true, combatBlocked = "x" })
+	local A = AoEFarm
+	Combat(true)
+	Wear(3); Advance(2)
+	ok(A.Staged(), "the fresh shield lies ready")
+	Merchant(true); Advance(1)
+	ok(not A.Staged(), "a merchant window opens: the shield is taken out of the ready slot")
+	eq(W.bags[1].items[6], nil, "which is empty now")
+	eq(A.AlertText(), "SWAP SHIELD - CLOSE THE MERCHANT WINDOW", "and the warning says what to do")
+	PressKey(); PressAbility(); Advance(1)
+	eq(#W.sold, 0, "key and ability presses sell nothing")
+	eq(W.worn[17].cur, 3, "and swap nothing")
+	ok(W.merchant, "the merchant window stays open: there was nothing to protect")
+	SlashCmdList.AOEFARM("swap")
+	ok(Chat("close the merchant window first"), "/aoe swap says the same")
+	Advance(2)
+	ok(not A.Staged(), "nothing is laid ready while it is open")
+	Merchant(false); Advance(2)
+	ok(A.Staged(), "the window closes: the shield is laid ready again")
+	PressKey(); Advance(1)
+	eq(W.worn[17].cur, 100, "and the key puts it on")
+	Combat(false); Advance(1)
+	NoErrors("no error at a merchant in a fight")
+
+	-- without a ready slot the key has its own list: there the press closes the window first
+	Reset(); Shields(); W.blockEquip = true; W.key = "F5"
+	Login({ stage = false, combatBlocked = "x" })
+	Combat(true)
+	Wear(3); Advance(1)
+	Merchant(true); Advance(1)
+	PressAbility()
+	ok(W.merchant, "an ability press that points at nothing leaves the merchant window alone")
+	PressKey(); Advance(1)
+	ok(not W.merchant, "the swap key closes the merchant window before it acts")
+	ok(Chat("closed the merchant window"), "and says so")
+	eq(#W.sold, 0, "so nothing is sold")
+	eq(W.worn[17].cur, 100, "and the shield is put on")
+	Combat(false); Advance(1)
+
+	-- full bags: what lies in the ready slot cannot leave it; an ability press closes the window
+	Reset(); Shields(); W.blockEquip = true
+	Put(0, 3, 200, 20); Put(0, 4, 200, 20)
+	Login({ stage = true, combatBlocked = "x" })
+	Combat(true)
+	for s = 5, 8 do Put(0, s, 202, 5) end
+	for s = 1, 6 do if s ~= 3 then Put(1, s, 202, 5) end end
+	Fire("BAG_UPDATE", 1); Fire("BAG_UPDATE_DELAYED"); Advance(2)
+	Merchant(true); Advance(1)
+	PressAbility(); Advance(1)
+	ok(not W.merchant, "full bags: the ability press closes the merchant window")
+	eq(#W.sold, 0, "and sells nothing")
+	Combat(false); Advance(1)
+	NoErrors("no error with full bags at a merchant")
+end
+
+do  -- the pages of the window
+	Reset(); Shields()
+	Login()
+	SlashCmdList.AOEFARM(""); AoEFarmWindow.ShowPage("settings"); Advance(1)
+	ok(AoEFarmWindow.height < 620, "the settings page still fits a small screen (" .. tostring(AoEFarmWindow.height) .. ")")
+	AoEFarmWindow.ShowPage("bags"); Advance(1)
+	ok(AoEFarmWindow.keepNote.text:find("Nothing on it yet"), "an empty keep list says how to fill it")
+	SlashCmdList.AOEFARM("")
+	NoErrors("no error on the pages")
+end
 
 eq(table.concat(strays, " "), "", "no global name written while running")
 print(("%d passed, %d failed"):format(passed, failed))
