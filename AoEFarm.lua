@@ -46,6 +46,11 @@ local DEFAULTS = {
 	stage = true,         -- in a fight: lay the fresh shield ready for the next key press
 	markCheap = true,     -- mark the cheapest stacks in the bags
 	markCount = 3,
+	cheapStyle = "frame",   -- how the cheapest stacks are marked: frame, glow, pulse
+	cheapColor = "graded",  -- ... and in which colour (graded: red, orange, yellow by rank)
+	markZero = true,        -- mark what a vendor pays nothing for
+	zeroStyle = "glow",
+	zeroColor = "blue",
 	warnShield = true,    -- "SWAP SHIELD", "LAST SHIELD - REPAIR", "SHIELD BROKEN - REPAIR"
 	warnWeapon = true,    -- "WEAPON NEARLY BROKEN"
 	warnBags = true,      -- "BAGS FULL"
@@ -72,6 +77,7 @@ local S = {                   -- what the last scan found
 	worn = {},                -- the off-hand: id, link, icon, isShield, cur, max
 	spares = {},              -- shields in the bags, freshest first: bag, slot, id, link, cur, max
 	cheap = {},               -- cheapest stacks: bag, slot, link, count, value
+	zero = {},                -- stacks a vendor pays nothing for: bag, slot
 	free = 0,                 -- free slots in ordinary bags
 	freeSlots = {},           -- ... and where they are: bag, slot, in bag order
 	bagValue = 0,             -- vendor value of everything in the bags
@@ -198,7 +204,7 @@ local function ScanWorn()
 end
 
 local function ScanBags()
-	local spares, cheap, freeSlots = {}, {}, {}
+	local spares, cheap, freeSlots, zero = {}, {}, {}, {}
 	local free, value, complete = 0, 0, true
 	for bag = 0, LAST_BAG do
 		local slots = C.GetContainerNumSlots(bag) or 0
@@ -231,6 +237,9 @@ local function ScanBags()
 						elseif stack > 0 and not SKIP_CLASS[classID or -1]
 							and not (info.isBound and (classID == 2 or classID == 4)) then
 							cheap[#cheap + 1] = { bag = bag, slot = slot, link = link, icon = info.iconFileID, count = count, value = stack }
+						elseif stack == 0 and classID ~= 12 and classID ~= 13 and id ~= 6948 then
+							-- worth nothing to a vendor (quest items, keys and the hearthstone are left alone)
+							zero[#zero + 1] = { bag = bag, slot = slot }
 						end
 					end
 				end
@@ -249,7 +258,7 @@ local function ScanBags()
 		return a.slot < b.slot
 	end)
 	for i = #cheap, (db.markCount or 3) + 1, -1 do cheap[i] = nil end
-	S.spares, S.cheap, S.free, S.freeSlots, S.bagValue = spares, cheap, free, freeSlots, value
+	S.spares, S.cheap, S.zero, S.free, S.freeSlots, S.bagValue = spares, cheap, zero, free, freeSlots, value
 	return complete
 end
 
@@ -891,14 +900,16 @@ mover:SetScript("OnDragStop", function()
 	PlaceRoot()
 end)
 
--- Reset dungeon: a button beside the tiles, for a minute after walking out of a dungeon.
--- One click resets, without a question. It never shows inside, to a ghost, or to someone who
--- is in a group without leading it.
-local RESET_W = 124
+-- Reset dungeon: a button that pops up beside the tiles for a minute after walking out of a
+-- dungeon. One click resets, without a question. It never shows inside, to a ghost, or to
+-- someone who is in a group without leading it. In move mode it can be dragged on its own.
+local RESET_W = 150
+local reset = { till = 0, loginAt = 0, x = GOLD_X - TILE / 2 - 5 - 75 }
 local resetButton = CreateFrame("Button", nil, UIParent)
 resetButton:SetSize(RESET_W, TILE)
-resetButton:SetPoint("RIGHT", root, "CENTER", GOLD_X - TILE / 2 - 5, TILE_Y)
-resetButton:SetFrameStrata("MEDIUM")
+resetButton:SetPoint("CENTER", root, "CENTER", reset.x, TILE_Y)
+resetButton:SetFrameStrata("HIGH")
+resetButton:SetMovable(true)
 resetButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 resetButton:Hide()
 do
@@ -908,67 +919,117 @@ do
 	local fill = resetButton:CreateTexture(nil, "BORDER")
 	fill:SetPoint("TOPLEFT", 1, -1)
 	fill:SetPoint("BOTTOMRIGHT", -1, 1)
-	fill:SetColorTexture(0.085, 0.095, 0.125, 1)
+	fill:SetColorTexture(0.03, 0.5, 0.38, 1)
 	resetButton.fill = fill
-	local label = Text(resetButton, 12)
-	label:SetPoint("CENTER", 0, 2)
+	local shine = resetButton:CreateTexture(nil, "ARTWORK")     -- a slow pulse, so it is seen
+	shine:SetAllPoints(fill)
+	shine:SetColorTexture(1, 1, 1, 0.22)
+	local pulse = shine:CreateAnimationGroup()
+	pulse:SetLooping("BOUNCE")
+	local fade = pulse:CreateAnimation("Alpha")
+	fade:SetFromAlpha(1)
+	fade:SetToAlpha(0)
+	fade:SetDuration(0.6)
+	resetButton:SetScript("OnShow", function() pulse:Play() end)
+	resetButton:SetScript("OnHide", function() pulse:Stop() end)
+	local label = Text(resetButton, 13)
+	label:SetPoint("CENTER", 0, 1)
 	label:SetText("RESET DUNGEON")
-	label:SetTextColor(0.05, 0.82, 0.62)
-	local time = resetButton:CreateTexture(nil, "ARTWORK")      -- runs out with the minute
-	time:SetColorTexture(0.05, 0.82, 0.62, 1)
+	label:SetTextColor(1, 1, 1)
+	local time = resetButton:CreateTexture(nil, "OVERLAY")      -- runs out with the minute
+	time:SetColorTexture(1, 1, 1, 0.9)
 	time:SetHeight(2)
 	time:SetPoint("BOTTOMLEFT", 1, 1)
+	time:SetWidth(RESET_W - 2)
 	resetButton.time = time
-end
-local resetUntil = 0
-do                         -- in move mode: where the button will show
-	local ghost = mover:CreateTexture(nil, "BACKGROUND")
+
+	resetButton.Place = function()
+		resetButton:ClearAllPoints()
+		resetButton:SetPoint("CENTER", root, "CENTER", reset.x + (db.rx or 0), TILE_Y + (db.ry or 0))
+	end
+
+	-- in move mode: the button shows as a preview, under a handle of its own
+	local ghost = CreateFrame("Frame", nil, mover)
 	ghost:SetAllPoints(resetButton)
-	ghost:SetColorTexture(0.2, 0.8, 1, 0.18)
-	local text = Text(mover, 10)
-	text:SetPoint("CENTER", resetButton, "CENTER", 0, 0)
-	text:SetText("reset button shows here")
+	ghost:EnableMouse(true)
+	ghost:RegisterForDrag("LeftButton")
+	local tint = ghost:CreateTexture(nil, "OVERLAY")
+	tint:SetAllPoints()
+	tint:SetColorTexture(0.2, 0.8, 1, 0.35)
+	local text = Text(ghost, 11)
+	text:SetPoint("CENTER")
+	text:SetText("drag me")
+	ghost:SetScript("OnDragStart", function() resetButton:StartMoving() end)
+	ghost:SetScript("OnDragStop", function()
+		resetButton:StopMovingOrSizing()
+		local bx, by = resetButton:GetCenter()
+		local rx, ry = root:GetCenter()
+		if bx and rx then
+			db.rx, db.ry = floor(bx - rx - reset.x + 0.5), floor(by - ry - TILE_Y + 0.5)
+		end
+		resetButton.Place()
+	end)
 end
 
 local function HideReset()
+	reset.till = 0
+	if db and db.locked == false then return end     -- move mode keeps it as a preview
 	resetButton:Hide()
-end
-
-local function CanReset()
-	if UnitIsDeadOrGhost("player") then return false end
-	if IsInGroup and IsInGroup() and not UnitIsGroupLeader("player") then return false end
-	return true
 end
 
 local function ResetDungeon()
 	HideReset()
 	if IsInInstance and IsInInstance() then return Print("that only works outside the dungeon.") end
-	if not CanReset() then return Print("only the leader of the group can reset, and not as a ghost.") end
+	if UnitIsDeadOrGhost("player") then return Print("not as a ghost.") end
+	if IsInGroup and IsInGroup() and not UnitIsGroupLeader("player") then return Print("only the leader of the group can reset.") end
+	local n = Note("reset")
+	n.clicked = (n.clicked or 0) + 1
 	ResetInstances()                 -- the game says in chat what was reset
 end
 
-local function TrackDungeon(firstLogin)     -- entering the world: walked out of a dungeon?
+-- Walked out of a dungeon? Looked at when the world loads and with every tick, so it does not
+-- hang on one event. What happened is noted for reading later.
+local function TrackDungeon()
 	local inside, kind = IsInInstance()
 	local dungeon = (inside and (kind == "party" or kind == "raid")) and true or false
 	if dungeon then
-		HideReset()
-	elseif cdb.inDungeon and not firstLogin and db.enabled and db.showReset and CanReset() then
-		resetUntil = GetTime() + RESET_SECONDS
-		resetButton:Show()
+		if not cdb.inDungeon then
+			local n = Note("reset")
+			n.entered, n.kind = (n.entered or 0) + 1, kind
+		end
+		cdb.inDungeon = true
+		if reset.till > 0 then HideReset() end
+	elseif cdb.inDungeon then
+		cdb.inDungeon = nil
+		local why
+		if GetTime() - reset.loginAt < 5 then why = "login"
+		elseif not (db.enabled and db.showReset) then why = "off"
+		elseif UnitIsDeadOrGhost("player") then why = "ghost"
+		elseif IsInGroup and IsInGroup() and not UnitIsGroupLeader("player") then why = "not leader" end
+		local n = Note("reset")
+		n.left, n.last = (n.left or 0) + 1, why or "shown"
+		if not why then
+			reset.till = GetTime() + RESET_SECONDS
+			resetButton:Show()
+			Print("you left the dungeon - click RESET DUNGEON, or type /aoe reset.")
+		end
 	end
-	cdb.inDungeon = dungeon or nil
 end
 
 resetButton:SetScript("OnClick", function(_, mouse)
 	if mouse == "RightButton" then HideReset() else Safe(ResetDungeon) end
 end)
 resetButton:SetScript("OnUpdate", function()
-	local left = resetUntil - GetTime()
-	if left <= 0 then return HideReset() end
+	local left = reset.till - GetTime()
+	if left <= 0 then
+		resetButton.time:SetWidth(RESET_W - 2)
+		if not db or db.locked ~= false then resetButton:Hide() end
+		return
+	end
 	resetButton.time:SetWidth(max(1, (RESET_W - 2) * left / RESET_SECONDS))
 end)
 resetButton:SetScript("OnEnter", function()
-	resetButton.fill:SetColorTexture(0.13, 0.15, 0.19, 1)
+	resetButton.fill:SetColorTexture(0.05, 0.66, 0.5, 1)
 	if GameTooltip then
 		GameTooltip:SetOwner(resetButton, "ANCHOR_TOP")
 		GameTooltip:AddLine("Reset dungeon")
@@ -978,7 +1039,7 @@ resetButton:SetScript("OnEnter", function()
 	end
 end)
 resetButton:SetScript("OnLeave", function()
-	resetButton.fill:SetColorTexture(0.085, 0.095, 0.125, 1)
+	resetButton.fill:SetColorTexture(0.03, 0.5, 0.38, 1)
 	if GameTooltip then GameTooltip:Hide() end
 end)
 
@@ -1054,6 +1115,7 @@ Render = function()
 	root:SetShown(show and true or false)
 	mover:SetShown(not db.locked)
 	mover:SetFrameStrata(db.locked and "LOW" or "DIALOG")
+	if not db.locked then resetButton:Show() elseif GetTime() > reset.till then resetButton:Hide() end
 	if not show then return end
 
 	-- The tiles that are switched on, from the right; a tile that is off leaves no gap.
@@ -1109,10 +1171,35 @@ Render = function()
 end
 
 -- ---------------------------------------------------------------------------------------------
--- Bag marks: a red frame and a rank on the cheapest stacks
+-- Bag marks: the cheapest stacks carry their vendor value, in a colour by rank; what a vendor
+-- pays nothing for carries a 0. Look and colour of both can be chosen, so they do not clash
+-- with the marks of other addons.
 -- ---------------------------------------------------------------------------------------------
 
 local marks = setmetatable({}, { __mode = "k" })   -- item button -> our overlay (nothing is written onto the button)
+local MARK = {
+	glow = "Interface\\Buttons\\UI-ActionButton-Border",
+	colors = {
+		red = { 1, 0.15, 0.1 }, orange = { 1, 0.5, 0.05 }, yellow = { 1, 0.85, 0.1 }, green = { 0.3, 1, 0.3 },
+		blue = { 0.35, 0.75, 1 }, purple = { 0.75, 0.4, 1 }, white = { 1, 1, 1 },
+	},
+	graded = { "red", "orange", "yellow" },
+	styles = { { "frame", "Frame" }, { "glow", "Glow" }, { "pulse", "Pulsing glow" } },
+	cheapColors = { { "graded", "Red to yellow" }, { "red", "Red" }, { "orange", "Orange" }, { "yellow", "Yellow" },
+		{ "green", "Green" }, { "blue", "Blue" }, { "purple", "Purple" }, { "white", "White" } },
+	zeroColors = { { "blue", "Blue" }, { "purple", "Purple" }, { "white", "White" }, { "green", "Green" },
+		{ "yellow", "Yellow" }, { "orange", "Orange" }, { "red", "Red" } },
+}
+function MARK.Color(key, rank)
+	if key == "graded" then key = MARK.graded[min(rank or 1, #MARK.graded)] end
+	local c = MARK.colors[key] or MARK.colors.red
+	return c[1], c[2], c[3]
+end
+function MARK.Short(copper)         -- "39c", "45s", "3g": short enough for a bag button
+	if copper >= 10000 then return floor(copper / 10000) .. "g" end
+	if copper >= 100 then return floor(copper / 100) .. "s" end
+	return copper .. "c"
+end
 
 local function GetMark(button)
 	local m = marks[button]
@@ -1120,18 +1207,49 @@ local function GetMark(button)
 	m = CreateFrame("Frame", nil, button)
 	m:SetAllPoints(button)
 	m:SetFrameLevel(button:GetFrameLevel() + 6)
+	local edges = {}
 	for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
 		local t = m:CreateTexture(nil, "OVERLAY")
-		t:SetColorTexture(1, 0.15, 0.1, 1)
 		if side == "TOP" or side == "BOTTOM" then
 			t:SetPoint(side .. "LEFT"); t:SetPoint(side .. "RIGHT"); t:SetHeight(2)
 		else
 			t:SetPoint("TOP" .. side); t:SetPoint("BOTTOM" .. side); t:SetWidth(2)
 		end
+		edges[#edges + 1] = t
 	end
-	m.rank = Text(m, 12)
-	m.rank:SetPoint("TOPLEFT", 3, -3)
-	m.rank:SetTextColor(1, 0.3, 0.2)
+	local glow = m:CreateTexture(nil, "OVERLAY")
+	glow:SetTexture(MARK.glow)
+	glow:SetBlendMode("ADD")
+	glow:SetPoint("CENTER", 0, 0)
+	local pulse = glow:CreateAnimationGroup()
+	pulse:SetLooping("BOUNCE")
+	local fade = pulse:CreateAnimation("Alpha")
+	fade:SetFromAlpha(1)
+	fade:SetToAlpha(0.25)
+	fade:SetDuration(0.6)
+	m.label = Text(m, 11)
+	m.label:SetPoint("TOPLEFT", 2, -2)
+	m.Set = function(style, r, g, b, text)
+		local framed = style ~= "glow" and style ~= "pulse"
+		for _, t in ipairs(edges) do
+			t:SetColorTexture(r, g, b, 1)
+			t:SetShown(framed)
+		end
+		glow:SetShown(not framed)
+		glow:SetVertexColor(r, g, b)
+		local w = button:GetWidth()
+		w = (type(w) == "number" and w > 0) and w or 37
+		glow:SetSize(w * 1.85, w * 1.85)
+		if style == "pulse" then
+			if not pulse:IsPlaying() then pulse:Play() end
+		else
+			pulse:Stop()
+			glow:SetAlpha(1)
+		end
+		m.label:SetText(text or "")
+		m.label:SetTextColor(r, g, b)
+		m.style = style
+	end
 	marks[button] = m
 	return m
 end
@@ -1150,25 +1268,39 @@ local function WalkButtons(frame, depth, fn)
 	end
 end
 
-local rankAt = {}
+local markAt = {}              -- bag*1000+slot -> a cheap stack (with its rank), or 0 for "worth nothing"
 local function MarkButton(button)
 	if not button:IsVisible() then return end
 	local parent = button:GetParent()
 	local bag = (button.GetBagID and button:GetBagID()) or (parent and parent:GetID())
-	local rank = bag and rankAt[bag * 1000 + button:GetID()]
-	if rank then
+	local what = bag and markAt[bag * 1000 + button:GetID()]
+	if what == 0 then
 		local m = GetMark(button)
-		m.rank:SetText(rank)
+		local r, g, b = MARK.Color(db.zeroColor)
+		m.Set(db.zeroStyle, r, g, b, "0")
+		m:Show()
+	elseif what then
+		local m = GetMark(button)
+		local r, g, b = MARK.Color(db.cheapColor, what.rank)
+		m.Set(db.cheapStyle, r, g, b, MARK.Short(what.value))
 		m:Show()
 	end
 end
 
 MarkBags = function()
 	for _, m in pairs(marks) do m:Hide() end
-	if not (db and db.enabled and db.markCheap) then return end
-	for k in pairs(rankAt) do rankAt[k] = nil end
-	for i, item in ipairs(S.cheap) do rankAt[item.bag * 1000 + item.slot] = i end
-	if not next(rankAt) then return end
+	if not (db and db.enabled and (db.markCheap or db.markZero)) then return end
+	for k in pairs(markAt) do markAt[k] = nil end
+	if db.markZero then
+		for _, item in ipairs(S.zero) do markAt[item.bag * 1000 + item.slot] = 0 end
+	end
+	if db.markCheap then
+		for i, item in ipairs(S.cheap) do
+			item.rank = i
+			markAt[item.bag * 1000 + item.slot] = item
+		end
+	end
+	if not next(markAt) then return end
 	local function Root(frame)
 		if frame and frame.IsVisible and frame:IsVisible() then WalkButtons(frame, 1, MarkButton) end
 	end
@@ -1355,6 +1487,43 @@ local function Stepper(parent, label, key, low, high, onChange, width, unit)
 	local minus = FlatButton(f, "-", 20, function() Step(-1) end)
 	minus:SetPoint("RIGHT", f.value, "LEFT", 0, 0)
 	f.Refresh = function() f.value:SetText(tostring(db[key]) .. (unit or "")) end
+	return f
+end
+
+-- One of several: the button shows the current one, a click takes the next (right-click the one before).
+local function Choice(parent, label, key, options, onChange, width)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(width, 22)
+	f.label = WText(f, 12)
+	f.label:SetPoint("LEFT", 0, 0)
+	f.label:SetText(label)
+	local b = FlatButton(f, "", 112)
+	b:SetPoint("RIGHT", 0, 0)
+	b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	local swatch = b:CreateTexture(nil, "ARTWORK")
+	swatch:SetSize(8, 8)
+	swatch:SetPoint("LEFT", 6, 0)
+	local function Index()
+		for i, o in ipairs(options) do
+			if o[1] == db[key] then return i end
+		end
+		return 1
+	end
+	f.Refresh = function()
+		local o = options[Index()]
+		b.label:SetText(o[2])
+		local c = MARK.colors[o[1]]
+		swatch:SetShown(c ~= nil)
+		if c then swatch:SetColorTexture(c[1], c[2], c[3], 1) end
+	end
+	b:SetScript("OnClick", function(_, mouse)
+		Click()
+		local i = Index() + (mouse == "RightButton" and -1 or 1)
+		if i > #options then i = 1 elseif i < 1 then i = #options end
+		db[key] = options[i][1]
+		f.Refresh()
+		Safe(function() if onChange then onChange() end end)
+	end)
 	return f
 end
 
@@ -1653,7 +1822,7 @@ local function BuildWindow()
 	At(Toggle(tiles, "Show without a shield on", "always", nil, COL_W), tiles, R, 2)
 	local move = FlatButton(tiles, "Move the tiles", 110, function() SetMoveMode(true) end)
 	move:SetPoint("TOPLEFT", tiles, "TOPLEFT", L, -28 - 2 * 24 - 1)
-	local resetPos = FlatButton(tiles, "Reset position", 110, function() db.x, db.y = 0, 0; PlaceRoot() end)
+	local resetPos = FlatButton(tiles, "Reset position", 110, function() db.x, db.y, db.rx, db.ry = 0, 0, 0, 0; PlaceRoot(); resetButton.Place() end)
 	resetPos:SetPoint("TOPLEFT", tiles, "TOPLEFT", R, -28 - 2 * 24 - 1)
 
 	local shield = Card(settings, "SHIELD SWAP")
@@ -1697,9 +1866,14 @@ local function BuildWindow()
 
 	local bags = Card(settings, "BAGS")
 	bags:SetPoint("TOPLEFT", fight, "BOTTOMLEFT", 0, -8)
-	Rows(bags, 2)
-	At(Toggle(bags, "Mark the cheapest stacks in the bags", "markCheap", MarkSoon, INNER - 20), bags, L, 1)
+	Rows(bags, 5)
+	At(Toggle(bags, "Mark the cheapest stacks with their vendor value", "markCheap", MarkSoon, INNER - 20), bags, L, 1)
 	At(Stepper(bags, "How many stacks to mark", "markCount", 1, MAX_CHEAP_ROWS, Rescan, INNER - 20), bags, L, 2)
+	At(Choice(bags, "Look", "cheapStyle", MARK.styles, MarkSoon, COL_W), bags, L, 3)
+	At(Choice(bags, "Colour", "cheapColor", MARK.cheapColors, MarkSoon, COL_W), bags, R, 3)
+	At(Toggle(bags, "Mark what a vendor pays nothing for with a 0", "markZero", MarkSoon, INNER - 20), bags, L, 4)
+	At(Choice(bags, "Look", "zeroStyle", MARK.styles, MarkSoon, COL_W), bags, L, 5)
+	At(Choice(bags, "Colour", "zeroColor", MARK.zeroColors, MarkSoon, COL_W), bags, R, 5)
 
 	local warn = Card(settings, "WARNINGS")
 	warn:SetPoint("TOPLEFT", bags, "BOTTOMLEFT", 0, -8)
@@ -1947,7 +2121,8 @@ local function Tick()
 	if cdb.session then cdb.session.seen = time() end
 	Sample()
 	CheckShield()
-	if resetButton:IsShown() and (GetTime() > resetUntil or not (db.enabled and db.showReset)) then HideReset() end
+	TrackDungeon()
+	if resetButton:IsShown() and db.locked and (GetTime() > reset.till or not (db.enabled and db.showReset)) then HideReset() end
 	if root:IsShown() then
 		RenderGold()
 		ShowAlert()
@@ -1973,6 +2148,8 @@ function events.PLAYER_LOGIN()
 	attackStopped = GetTime()
 	FindAbilityMacros()
 	PlaceRoot()
+	resetButton.Place()
+	reset.loginAt = GetTime()
 	HookBags()
 	pcall(SetupMinimap)
 	TrackXP()
@@ -1983,7 +2160,7 @@ end
 events.BAG_UPDATE_DELAYED = ScanSoon
 events.GET_ITEM_INFO_RECEIVED = function() if not S.complete then ScanSoon() end end
 events.PLAYER_MONEY = ScanSoon
-events.PLAYER_ENTERING_WORLD = function(firstLogin) TrackDungeon(firstLogin) end
+events.PLAYER_ENTERING_WORLD = function() TrackDungeon() end
 events.PLAYER_XP_UPDATE = TrackXP
 events.PLAYER_LEVEL_UP = TrackXP
 events.UPDATE_BINDINGS = function() Render(); RefreshWindow() end
@@ -2011,7 +2188,6 @@ end
 
 function events.PLAYER_REGEN_DISABLED()
 	inCombat = true
-	HideReset()
 	attackStopped = GetTime()
 	fightWear = 0
 	stage.tries = 0

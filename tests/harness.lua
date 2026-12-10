@@ -26,6 +26,7 @@ local ITEMS = {   -- id -> name, equipLoc, classID, price, bindType
 	[204] = { "Green Sword", "INVTYPE_WEAPON", 2, 9000, 2 },
 	[205] = { "My Ret Mace", "INVTYPE_2HWEAPON", 2, 40, 1 },
 	[206] = { "Runecloth", "", 7, 400, 0 },
+	[207] = { "Odd Trinket Shard", "", 15, 0, 0 },
 	[300] = { "Hammer", "INVTYPE_WEAPON", 2, 5000, 1 },
 }
 local W
@@ -274,12 +275,12 @@ local function Load()
 	local chunk = assert(loadfile(ADDON_FILE))
 	chunk("AoEFarm", {})
 end
-local function Login(saved)
+local function Login(saved, char)
 	saved = saved or {}
 	if saved.freshBetween == nil then saved.freshBetween = false end   -- its own tests switch it on
 	if saved.stage == nil then saved.stage = false end                 -- the same
 	if saved.swapPct == nil then saved.swapPct = 3 end                 -- 3 of 100 points
-	AoEFarmDB, AoEFarmCharDB = saved, nil
+	AoEFarmDB, AoEFarmCharDB = saved, char
 	Load()
 	Fire("PLAYER_LOGIN")
 	Advance(0.3)
@@ -508,13 +509,13 @@ eq(s.now - s.base, 25000, "and catches up when the data arrives")
 eq(A.Money(123456), "12|cffffd700g|r 34|cffc7c7cfs|r", "money text")
 
 -- bag marks on the bag addon's buttons
-Reset(); Shields(); Put(0, 3, 200, 3); Put(1, 2, 206, 20)
+Reset(); Shields(); Put(0, 3, 200, 3); Put(1, 2, 206, 20); Put(0, 4, 207, 1); Put(0, 5, 203, 1)
 EUI_MainBagFrame = nil
 Login()
 local bagFrame = NewWidget("Frame", "EUI_MainBagFrame", UIParent)
 local bagChild = NewWidget("Frame", nil, NewWidget("ScrollFrame", nil, bagFrame))   -- nested as in EllesmereUIBags
 local buttons = {}
-for _, at in ipairs({ { 0, 3 }, { 1, 2 }, { 0, 1 } }) do
+for _, at in ipairs({ { 0, 3 }, { 1, 2 }, { 0, 1 }, { 0, 4 }, { 0, 5 } }) do
 	local holder = NewWidget("Frame", nil, bagChild); holder.id = at[1]
 	local b = NewWidget("ItemButton", nil, holder); b.id = at[2]
 	buttons[#buttons + 1] = b
@@ -524,6 +525,26 @@ local function Mark(b) return b.kids[1] end
 ok(Mark(buttons[1]) and Mark(buttons[1]).shown, "cheapest stack is marked")
 ok(Mark(buttons[2]) and Mark(buttons[2]).shown, "second cheapest is marked")
 ok(not Mark(buttons[3]), "a shield is not marked")
+eq(Mark(buttons[1]).label.text, "39c", "the mark carries the stack's vendor value")
+eq(Mark(buttons[2]).label.text, "80s", "in silver from a silver up")
+eq(Mark(buttons[1]).style, "frame", "the cheapest stacks get a frame unless chosen otherwise")
+ok(Mark(buttons[4]) and Mark(buttons[4]).shown, "what a vendor pays nothing for is marked as well")
+eq(Mark(buttons[4]).label.text, "0", "with a 0")
+eq(Mark(buttons[4]).style, "glow", "and a glow")
+ok(not Mark(buttons[5]), "a quest item is left alone")
+AoEFarmDB.cheapStyle, AoEFarmDB.zeroStyle = "pulse", "frame"
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+eq(Mark(buttons[1]).style, "pulse", "the look of the cheapest can be chosen")
+eq(Mark(buttons[4]).style, "frame", "and the look of the worthless")
+AoEFarmDB.markZero = false
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+ok(not Mark(buttons[4]).shown, "the 0 marks have their own switch")
+ok(Mark(buttons[1]).shown, "the cheapest stay")
+AoEFarmDB.markZero, AoEFarmDB.markCheap = true, false
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+ok(Mark(buttons[4]).shown and not Mark(buttons[1]).shown, "and the other way round")
+AoEFarmDB.markCheap = true
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
 SlashCmdList.AOEFARM("off"); Advance(0.5)
 ok(not Mark(buttons[1]).shown, "off: marks are gone")
 SlashCmdList.AOEFARM("on"); Advance(0.5)
@@ -777,12 +798,15 @@ local function Zone(inside) W.inside = inside; Fire("PLAYER_ENTERING_WORLD", fal
 Reset(); Shields()
 Login()
 A = AoEFarm
+Advance(6)
 local rb = A.ResetButton
 ok(not rb.shown, "no reset button to begin with")
 Zone(true)
 ok(not rb.shown, "none inside the dungeon")
 Zone(false)
 ok(rb.shown, "walking out of a dungeon shows it")
+ok(Chat("you left the dungeon"), "and a chat line says so")
+eq(AoEFarmDB.diag.reset.last, "shown", "noted for later")
 rb.scripts.OnClick(rb, "LeftButton")
 eq(W.resets, 1, "one click resets, without a question")
 ok(not rb.shown, "and the button is gone")
@@ -795,13 +819,18 @@ eq(W.resets, 1, "a right-click only hides it")
 ok(not rb.shown, "hidden")
 Zone(false)
 ok(not rb.shown, "changing zones outside does not show it")
+W.inside = true; Advance(1); W.inside = false; Advance(1)
+ok(rb.shown, "it is noticed without the loading-screen event as well")
+rb.scripts.OnClick(rb, "RightButton")
 Zone(true); W.grouped = true; Zone(false)
 ok(not rb.shown, "not for someone in a group who does not lead it")
+eq(AoEFarmDB.diag.reset.last, "not leader", "with the reason noted")
 Zone(true); W.leader = true; Zone(false)
 ok(rb.shown, "but for the leader")
 Combat(true)
-ok(not rb.shown, "a fight hides it")
+ok(rb.shown, "a fight does not take it away")
 Combat(false); Advance(0.5)
+rb.scripts.OnClick(rb, "RightButton")
 W.grouped = false
 Zone(true); W.dead = true; Zone(false)
 ok(not rb.shown, "not for a ghost")
@@ -810,11 +839,17 @@ AoEFarmDB.showReset = false
 Zone(true); Zone(false)
 ok(not rb.shown, "switched off: never")
 AoEFarmDB.showReset = true
-Zone(true); W.inside = false; Fire("PLAYER_ENTERING_WORLD", true, false)
-ok(not rb.shown, "not at login")
 SlashCmdList.AOEFARM("reset")
 eq(W.resets, 2, "/aoe reset does it as well")
+SlashCmdList.AOEFARM("move")
+ok(rb.shown, "move mode shows it as a preview to drag")
+SlashCmdList.AOEFARM("move")
+ok(not rb.shown, "and Done puts it away")
 NoErrors("no error around the reset button")
+Reset(); Shields()
+Login(nil, { inDungeon = true })
+Advance(2)
+ok(not AoEFarm.ResetButton.shown, "logging in outside after logging out inside: no button")
 
 -- move mode, and the gold tile's unit
 Reset(); Shields()

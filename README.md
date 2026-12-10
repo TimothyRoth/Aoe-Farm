@@ -34,7 +34,7 @@ Two extras, both one click in the settings:
 
 Outside a fight the swap key simply puts on the freshest shield.
 
-**Reset dungeon.** When you walk out of a dungeon, a `RESET DUNGEON` button appears beside the tiles for a minute. One click resets, without a question. Right-click to dismiss it. It does not show inside a dungeon, in a fight, to a ghost, or when you are in a group you do not lead. `/aoe reset` does the same.
+**Reset dungeon.** When you walk out of a dungeon, a pulsing green `RESET DUNGEON` button pops up beside the tiles for a minute, and a chat line says so. One click resets, without a question. Right-click to dismiss it. It does not show inside a dungeon, to a ghost, or when you are in a group you do not lead. `/aoe reset` does the same at any time. In move mode the button can be dragged to its own place.
 
 **One warning line** in the middle of the screen, only when something needs you:
 
@@ -46,7 +46,12 @@ Outside a fight the swap key simply puts on the freshest shield.
 - `BAGS FULL`
 - `NOT ATTACKING` - three seconds in a fight without auto-attack (your seal only heals you while you swing)
 
-**Bag marks.** The cheapest stacks in your bags get a red frame and a rank: `1` is what costs you least to throw away when the bags are full. Counted by vendor price of the whole stack. Left out on purpose: shields, soulbound gear, consumables, bags, reagents, ammunition, quest items, keys, and anything without a vendor price. Works with EllesmereUI Bags and the standard bags.
+**Bag marks.** Two kinds, each with its own switch, look (frame, glow, pulsing glow) and colour, so they do not clash with what other addons draw on your bags:
+
+- **The cheapest stacks** carry their vendor value in the corner (`39c`, `2s`) - what it costs you to throw that stack away when the bags are full. By default a frame, red for the cheapest, then orange, then yellow. Counted by the vendor price of the whole stack. Left out on purpose: shields, soulbound gear, consumables, bags, reagents, ammunition, quest items and keys.
+- **What a vendor pays nothing for** carries a `0`, by default with a blue glow: it takes a slot and earns nothing. Quest items, keys and the hearthstone are left alone.
+
+Works with EllesmereUI Bags and the standard bags.
 
 ## Using it
 
@@ -60,7 +65,7 @@ Outside a fight the swap key simply puts on the freshest shield.
 - `/aoe auto` - automatic swap on/off.
 - `/aoe retry` - forget what the game refused in a fight and find out again (also the *Test again* button in the settings).
 
-To move the tiles: click *Move the tiles* in the settings (or type `/aoe move`). The window steps aside, the tiles get a blue handle to drag, and the place of the reset button is shown. Click *Done* when they sit right. *Reset position* puts them back.
+To move the tiles: click *Move the tiles* in the settings (or type `/aoe move`). The window steps aside, the tiles get a blue handle to drag, and the reset button shows with a handle of its own. Click *Done* when they sit right. *Reset position* puts them back.
 
 ## Good to know about the ready slot
 
