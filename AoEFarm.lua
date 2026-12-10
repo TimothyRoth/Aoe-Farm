@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -2077,8 +2077,8 @@ local function ShieldRow(card, index)
 	row.tag = WText(row, 9, AR, AG, AB)
 	row.tag:SetPoint("LEFT", 190, 0)
 	local back = CreateFrame("Frame", nil, row)
-	back:SetSize(104, 10)
-	back:SetPoint("LEFT", 230, 0)
+	back:SetSize(92, 10)                  -- ends well before "100 / 100", which the longer bar covered
+	back:SetPoint("LEFT", 226, 0)
 	Fill(back, "BACKGROUND", 0.03, 0.035, 0.05, 1)
 	row.bar = CreateFrame("StatusBar", nil, back)
 	row.bar:SetPoint("TOPLEFT", 1, -1)
