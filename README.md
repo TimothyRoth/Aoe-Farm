@@ -97,7 +97,7 @@ Everything a chat command does is also a button or switch in the window; the com
   </tr>
   <tr>
     <td valign="top"><img src="screenshots/settings.png" width="396" alt="The Settings tab: tiles, session and dungeon runs, warnings, general"></td>
-    <td valign="top"><img src="screenshots/loot.png" width="396" alt="The Loot tab before the first fight: raw gold, loot at vendor price, total"></td>
+    <td valign="top"><img src="screenshots/loot.png" width="396" alt="The Loot tab after a dungeon run: raw gold, loot at vendor price, total, and the looted items by value"></td>
   </tr>
 </table>
 
