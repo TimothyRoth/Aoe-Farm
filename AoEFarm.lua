@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.2"
+local VERSION = "1.2.3"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -721,11 +721,55 @@ local function DirectFailed(why)
 	Print("the game does not let an addon put a shield on in the middle of a fight. " .. how)
 end
 
+-- A press of the swap key or of a macro in a fight that put no shield on: noted with the
+-- reason (AoEFarmDB.diag.key / .auto), and for the swap key said once in a while.
+function swap.Mark() return tostring(S.worn.id) .. ":" .. tostring(S.worn.cur) end
+function swap.Refused(text)         -- what the game said within a second of such a press
+	local p = swap.press
+	if not (p and type(text) == "string" and GetTime() - p.at <= 1) then return end
+	if not p.err then p.err = text elseif #p.err < 150 and not p.err:find(text, 1, true) then p.err = p.err .. " | " .. text end
+end
+function swap.PressFailed()
+	local p = swap.press
+	swap.press = nil
+	local n = Note(p.who)
+	if p.from ~= swap.Mark() then       -- another shield is on after all
+		n.ok = (n.ok or 0) + 1
+		return
+	end
+	n.failed = (n.failed or 0) + 1
+	n.err = p.err
+	local bag, slot = (p.line or ""):match("(%d+) (%d+)$")
+	local info = bag and C.GetContainerItemInfo(tonumber(bag), tonumber(slot))
+	local say
+	if not p.line then
+		n.why = "the click did not run"
+		say = "the swap key was pressed, but the game did not run it."
+	elseif p.line == "" then
+		n.why = stage.listed == 0 and "no shield in the list" or "list used up"
+		say = stage.listed == 0 and "the swap key has no fresh shield for this fight."
+			or "the swap key has used up its fresh shields for this fight."
+	elseif not info then
+		n.why = "slot empty: " .. p.line
+		say = "the swap key found the bag slot of its shield empty."
+	else
+		n.why = "not put on: " .. p.line .. " (item " .. tostring(info.itemID) .. ")"
+		say = "the swap key was pressed, but the game did not put the shield on."
+	end
+	if p.err and p.line and p.line ~= "" then say = say .. " The game said: " .. p.err end
+	if p.who == "key" and GetTime() - (swap.saidPress or -60) > 20 then
+		swap.saidPress = GetTime()
+		Print(say)
+	end
+end
+
 local function Verify()
 	if swap.at == 0 then return end          -- already settled by the equipment event
+	if swap.press and GetTime() - swap.press.at < 0.8 then return end    -- a later press: its own check is coming
 	swap.at = 0
 	Safe(function()
 		ScanWorn()
+		if swap.press then swap.PressFailed() end
 		-- Five tries without effect and never a success: the client refuses. (After a success,
 		-- no effect means a stun or the like, and it is simply tried again.)
 		if swap.wasCombat and swap.tries >= 5 and not Note("combatSwap").ok and Wanted(swap.force) then
@@ -873,6 +917,13 @@ local function SwapNow()            -- the player asks: /aoe swap, the window, t
 end
 
 local function OnShieldChanged()    -- the off-hand item changed
+	if swap.press then                  -- a key or macro press in a fight did it
+		if GetTime() - swap.press.at < 3 then
+			local n = Note(swap.press.who)
+			n.ok = (n.ok or 0) + 1
+		end
+		swap.press = nil
+	end
 	if swap.at ~= 0 and swap.wasCombat then
 		local n = Note("combatSwap")
 		n.ok = (n.ok or 0) + 1
@@ -967,10 +1018,17 @@ function swap.Guard(list)
 end
 keyButton:SetScript("PreClick", function(_, _, down)
 	if not (down and db) then return end
-	if InCombatLockdown() then Safe(swap.Guard, true) elseif db.enabled then Safe(SwapNow) end
+	if InCombatLockdown() then
+		local n = Note("key")           -- noted step by step: the press arrived (pre), the click ran (pressed), what came of it
+		n.pre = (n.pre or 0) + 1
+		swap.press = { who = "key", at = GetTime(), from = swap.Mark() }
+		Safe(swap.Guard, true)
+	elseif db.enabled then Safe(SwapNow) end
 end)
 autoButton:SetScript("PreClick", function()
-	if db then Safe(swap.Guard, false) end
+	if not db then return end
+	swap.mark = swap.Mark()
+	Safe(swap.Guard, false)
 end)
 autoButton:SetScript("PostClick", function(_, _, down)     -- noted: did the macro ever take a shield from the list?
 	if not (down and db and InCombatLockdown()) then return end
@@ -979,12 +1037,17 @@ autoButton:SetScript("PostClick", function(_, _, down)     -- noted: did the mac
 		swap.autoSeen = i
 		local n = Note("auto")
 		n.used = (n.used or 0) + 1
+		swap.press = { who = "auto", line = autoButton:GetAttribute("macrotext") or "", at = GetTime(), from = swap.mark }
 		swap.at, swap.wasCombat = GetTime(), false          -- so the change is announced
 		C_Timer.After(0.9, Verify)
 	end
 end)
 keyButton:SetScript("PostClick", function(_, _, down)
 	if not (down and db and InCombatLockdown()) then return end
+	local n = Note("key")               -- noted: the press, what it ran, and in Verify what came of it
+	n.pressed = (n.pressed or 0) + 1
+	n.listed, n.line = stage.listed, keyButton:GetAttribute("macrotext") or ""
+	if swap.press then swap.press.line = keyButton:GetAttribute("macrotext") or "" end   -- none: the shield is on already
 	swap.at, swap.wasCombat = GetTime(), false   -- so the change is announced
 	C_Timer.After(0.9, Verify)
 end)
@@ -3137,6 +3200,7 @@ local function OnBlocked(addon, func)
 	if addon ~= ADDON then return end
 	local d, now = Diag(), GetTime()
 	func = tostring(func)
+	swap.Refused("addon action blocked: " .. func)
 	if now - stage.last <= 1.5 and stage.last >= swap.last then       -- from laying a shield ready
 		Note("stage").blocked = func
 		StageFailed("blocked: " .. func)
@@ -3153,6 +3217,9 @@ local function OnBlocked(addon, func)
 end
 events.ADDON_ACTION_BLOCKED = OnBlocked
 events.ADDON_ACTION_FORBIDDEN = OnBlocked
+events.MACRO_ACTION_BLOCKED = function(func) swap.Refused("macro action blocked: " .. tostring(func)) end
+events.MACRO_ACTION_FORBIDDEN = function(func) swap.Refused("macro action forbidden: " .. tostring(func)) end
+events.UI_ERROR_MESSAGE = function(_, message) swap.Refused(message) end
 
 function events.PLAYER_LOGOUT()
 	if cdb and cdb.session then cdb.session.seen = time() end

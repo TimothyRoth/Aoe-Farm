@@ -37,7 +37,7 @@ local function Reset()
 		bags = { [0] = { size = 8, items = {} }, [1] = { size = 6, items = {} } },
 		worn = { [16] = { id = 300, cur = 90, max = 90 }, [17] = { id = 100, cur = 50, max = 100 } },
 		cursor = nil, timers = {}, chat = {}, cached = {},
-		brokenCounts = true, wornUnknown = false,
+		brokenCounts = true, wornUnknown = false, blockUse = false,
 		blockPickup = false, blockEquip = false, equipDoesNothing = false, moveDoesNothing = false, uncached = {},
 		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
 		inside = false, resets = 0, grouped = false, leader = false,
@@ -350,7 +350,8 @@ local function RunMacro(text)        -- "/use [combat] <bag> <slot>" lines, as t
 			if it and W.merchant then                  -- a "use" at a merchant sells
 				W.sold[#W.sold + 1] = it.id
 				W.bags[bag].items[slot] = nil
-			elseif it and it.max and ITEMS[it.id][2] == "INVTYPE_SHIELD" then DoEquip(bag, slot)
+			elseif it and it.max and ITEMS[it.id][2] == "INVTYPE_SHIELD" then
+				if not W.blockUse then DoEquip(bag, slot) end       -- a game that puts nothing on in a fight
 			elseif it then W.used[#W.used + 1] = it.id end
 		end
 	end
@@ -1574,6 +1575,51 @@ do  -- the game refuses both automatic ways (as seen on 2026-12-10): the ability
 	eq(W.worn[17].cur, 50, "so ability presses never swap a sound shield away")
 	Combat(false); Advance(1)
 	NoErrors("no error on such clients")
+end
+
+do  -- what a press of the swap key in a fight came to is noted, and said when it came to nothing
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
+	Login({ stage = true, combatBlocked = "blocked: EquipCursorItem()", stageBlocked = "blocked: PickupContainerItem()" })
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1)
+	eq(W.worn[17].cur, 100, "the swap key puts the fresh shield on")
+	local k = AoEFarmDB.diag.key
+	eq(k and k.pressed, 1, "the press is noted")
+	eq(k and k.ok, 1, "and that it worked")
+	eq(k and k.failed, nil, "nothing failed")
+	Combat(false); Advance(2)
+
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"; W.blockUse = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
+	Combat(true); Wear(1); Advance(1.5)
+	W.chat = {}
+	local b = AoEFarmSwapButton
+	b.scripts.PreClick(b, "LeftButton", true)
+	b.inSnippet = true; b.snippet(b, "LeftButton", true); b.inSnippet = false
+	Fire("UI_ERROR_MESSAGE", 50, "You can't do that right now.")
+	b.scripts.PostClick(b, "LeftButton", true)
+	Advance(1)
+	k = AoEFarmDB.diag.key
+	eq(k and k.pre, 1, "a game that puts nothing on in a fight: the press is noted as arrived")
+	eq(k and k.failed, 1, "and as failed")
+	eq(k and k.err, "You can't do that right now.", "with what the game said")
+	ok(Chat("The game said: You can't do that right now."), "which the player is told as well")
+	eq(k and k.why, "not put on: /use [combat] 0 1 (item 100)", "with what the press ran")
+	ok(Chat("the game did not put the shield on"), "and the player is told")
+	W.chat = {}
+	PressKey(); Advance(1)
+	eq(AoEFarmDB.diag.key.failed, 2, "the next failed press is noted too")
+	ok(not Chat("did not put the shield on"), "but not said again right away")
+	Combat(false); Advance(2)
+
+	Reset(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"       -- no spare shield at all
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
+	Combat(true); Wear(1); Advance(1.5)
+	PressKey(); Advance(1)
+	eq(AoEFarmDB.diag.key.why, "no shield in the list", "a press without a fresh shield in the bags is noted as that")
+	ok(Chat("has no fresh shield for this fight"), "and said")
+	Combat(false); Advance(2)
+	NoErrors("no error noting key presses")
 end
 
 do  -- the pages of the window
