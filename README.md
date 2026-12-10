@@ -30,7 +30,7 @@ That is all. Everything else works by itself, and every part has its own switch 
 | Bag | Free bag slots. Yellow from 5, red from 2. |
 | Coin | What you loot per hour, coins and items together (items at vendor price): `12g` in gold colour, or `45s` in silver while it is under one gold. `-` until the first fight. Hover for the split into raw gold and loot; click for the list of what you looted. |
 
-**Shield swap.** When the worn shield is down to 1%, the freshest shield from your bags is put on by itself, on the spot. Between fights the change comes earlier, at 25%, so the shield does not run out in the middle of the next pull. Both percentages are yours to set, and the earlier change between fights has its own switch (*Change earlier between fights*); the first is never as late as 0. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
+**Shield swap.** When the worn shield is down to 1%, the freshest shield from your bags is put on by itself, on the spot. If you like, the change can come earlier between fights, so the shield does not run out in the middle of the next pull: switch on *Change earlier between fights* (off by default) and set its percentage (25% to begin with). Both percentages are yours to set; the first is never as late as 0. Only shields that are bound to you are used: one that would bind when equipped, or one that just dropped, is never touched.
 
 **In the middle of a fight** the game may refuse an addon that changes equipment, while it always allows your own key press. AoE Farm finds out by itself which of these works and uses the first that does:
 

@@ -277,7 +277,7 @@ local function Load()
 end
 local function Login(saved, char)
 	saved = saved or {}
-	if saved.freshBetween == nil then saved.freshBetween = false end   -- its own tests switch it on
+	if saved.v == nil then saved.v = 2 end                             -- settings of the current kind
 	if saved.stage == nil then saved.stage = false end                 -- the same
 	if saved.swapPct == nil then saved.swapPct = 3 end                 -- 3 of 100 points
 	AoEFarmDB, AoEFarmCharDB = saved, char
@@ -644,6 +644,21 @@ Reset(); Shields()
 Login({ freshBetween = true, betweenPct = 90 })
 Advance(2)
 eq(W.worn[17].cur, 100, "and its own threshold: at 90% the 50 is changed at once")
+
+Reset(); Shields()
+Login({ betweenPct = 90 })
+Advance(2)
+eq(AoEFarmDB.freshBetween, false, "the earlier change between fights is off unless switched on")
+eq(W.worn[17].cur, 50, "so nothing changes between fights")
+Reset(); Shields()
+Login({ v = 1, freshBetween = true, betweenPct = 90 })
+Advance(2)
+eq(AoEFarmDB.freshBetween, false, "settings from the first version, where it was on from the start: switched off once")
+AoEFarmDB.freshBetween = true
+local keptSettings = AoEFarmDB
+Reset(); Shields()
+Login(keptSettings)
+eq(AoEFarmDB.freshBetween, true, "switched on by the player afterwards: it stays on")
 
 -- the rate of the last ten minutes
 Reset(); Shields()

@@ -42,7 +42,7 @@ local DEFAULTS = {
 	showGold = true,
 	autoSwap = true,      -- put on the freshest shield without being asked
 	swapPct = 1,          -- ... once the worn one is down to this many percent, or less
-	freshBetween = true,  -- ... and between fights already earlier, so it does not run out in the next one
+	freshBetween = false, -- ... and between fights already earlier, so it does not run out in the next one
 	betweenPct = 25,      -- ... namely once the worn one is down to this many percent
 	stage = true,         -- in a fight: lay the fresh shield ready for the next key press
 	markCheap = true,     -- mark the cheapest stacks in the bags
@@ -2304,6 +2304,10 @@ function events.PLAYER_LOGIN()
 	for k, v in pairs(DEFAULTS) do
 		if db[k] == nil then db[k] = v end
 	end
+	if (tonumber(db.v) or 1) < 2 then      -- the earlier change between fights used to be on from the start
+		db.freshBetween = false
+	end
+	db.v = 2
 	local d = Diag()
 	d.version = VERSION
 	d.build = GetBuildInfo and table.concat({ GetBuildInfo() }, " ", 1, 2) or nil
