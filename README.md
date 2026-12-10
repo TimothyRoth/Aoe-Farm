@@ -66,15 +66,19 @@ Works with EllesmereUI Bags and the standard bags.
 
 ## Using it
 
+Everything a chat command does is also a button or switch in the window; the commands are only a shortcut.
+
 - `/aoe` - the window. *Overview*: gold per hour (whole session and last 10 minutes), looted, time, every shield with its durability bar, the cheapest stacks. *Loot*: how much of the gold per hour is raw gold and how much is loot at vendor price, and every item you looted this session with its count and value (a click on the coin tile opens this page). *Settings*: a switch for every feature.
-- The whole addon on or off: the switch in the window's header, `/aoe on` and `/aoe off`, a key (*Options > Keybindings > AddOns > AoE Farm on/off*), or a right-click on the minimap button. Off means off: nothing shown, swapped, marked or counted.
+- The whole addon on or off: the switch in the window's header, `/aoe on`, `/aoe off` and `/aoe toggle`, a key (*Options > Keybindings > AddOns > AoE Farm on/off*), or a right-click on the minimap button. Off means off: nothing shown, swapped, marked or counted.
 - Minimap button: left-click opens the window, right-click switches the addon on or off. (It needs the button library another addon brings along, Plater for example; it can be switched off in the settings.)
-- `/aoe swap` - put on the freshest shield now.
-- `/aoe new` - start a new session.
-- `/aoe reset` - reset the dungeon.
-- `/aoe macro` - the swap button macro; `/aoe macro Consecration` - an ability macro.
-- `/aoe auto` - automatic swap on/off.
-- `/aoe retry` - forget what the game refused in a fight and find out again (also the *Test again* button in the settings).
+- `/aoe swap` - put on the freshest shield now (*Swap now* on the Overview).
+- `/aoe new` - start a new session (*New session* on the Overview and the Loot page).
+- `/aoe reset` - reset the dungeon (*Reset dungeon now* in the settings).
+- `/aoe macro` - the swap button macro; `/aoe macro Consecration` - an ability macro (the two *Make macro* buttons in the settings).
+- `/aoe auto` - automatic swap on/off (the first switch under *Shield swap*).
+- `/aoe move` - move mode for the tiles (*Move the tiles* in the settings).
+- `/aoe help` - the list of commands in chat.
+- `/aoe retry` - forget what the game refused in a fight and find out again (*Test again* in the settings).
 
 To move the tiles: click *Move the tiles* in the settings (or type `/aoe move`). The window steps aside, the tiles get a blue handle to drag, and the reset button shows with a handle of its own. Click *Done* when they sit right. *Reset position* puts them back.
 

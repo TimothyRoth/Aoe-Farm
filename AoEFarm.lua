@@ -1987,12 +1987,14 @@ local function BuildWindow()
 
 	local general = Card(settings, "GENERAL")
 	general:SetPoint("TOPLEFT", warn, "BOTTOMLEFT", 0, -8)
-	Rows(general, 2)
+	Rows(general, 3)
+	local resetNow = FlatButton(general, "Reset dungeon now", 130, ResetDungeon)
+	resetNow:SetPoint("TOPLEFT", general, "TOPLEFT", L, -28 - 2 * 24 - 1)
 	At(Toggle(general, "Minimap button", "minimapButton", ApplyMinimap, COL_W), general, L, 1)
 	At(Toggle(general, "Show \"Reset dungeon\" for a minute when you leave a dungeon", "showReset", nil, INNER - 20), general, L, 2)
 	local slash = WText(general, 11, 0.45, 0.48, 0.54)
 	slash:SetPoint("TOPLEFT", general, "TOPLEFT", R, -32)
-	slash:SetText("/aoe   /aoe on   /aoe off")
+	slash:SetText("/aoe help lists the chat commands")
 	f.settingsHeight = tiles:GetHeight() + shield:GetHeight() + fight:GetHeight() + bags:GetHeight() + warn:GetHeight() + general:GetHeight() + 5 * 8
 
 	f.RefreshWidgets = function()
@@ -2079,7 +2081,6 @@ RefreshWindow = function()
 			text = "Not needed in a fight yet. If the game refuses the automatic change there, your swap key or an ability macro does it - so pick a key now."
 		end
 		f.fightNote:SetText(text)
-		f.retry:SetShown(DirectOff() or StageOff())
 		f:SetHeight(chrome + (tonumber(f.settingsHeight) or 440))
 		return
 	end
@@ -2459,7 +2460,7 @@ SlashCmdList.AOEFARM = function(msg)
 	elseif msg == "retry" then
 		Safe(RetryCombat)
 	else
-		Print("/aoe - window and settings  |  /aoe on, /aoe off - the whole addon  |  /aoe swap - freshest shield now  |  /aoe move - drag the tiles  |  /aoe new - new session  |  /aoe reset - reset the dungeon  |  /aoe auto - automatic swap on/off  |  /aoe macro - a swap button for the action bar  |  /aoe macro Consecration - an ability that swaps with the same press  |  /aoe retry - test again what the game allows in a fight")
+		Print("/aoe - window and settings  |  /aoe on, /aoe off, /aoe toggle - the whole addon  |  /aoe swap - freshest shield now  |  /aoe move - drag the tiles  |  /aoe new - new session  |  /aoe reset - reset the dungeon  |  /aoe auto - automatic swap on/off  |  /aoe macro - a swap button for the action bar  |  /aoe macro Consecration - an ability that swaps with the same press  |  /aoe retry - test again what the game allows in a fight")
 	end
 end
 
