@@ -2,12 +2,23 @@
 
 A small addon for **WoW Forever** (interface 16001) for shield AoE farming, built for a protection paladin. It takes the chores of the farm off your head: the shield that wears out, the bags that fill up, the dungeon that wants resetting, and the question whether the run is worth it.
 
+## Installing
+
+1. On the GitHub page click **Code > Download ZIP** and unpack it.
+2. Rename the unpacked folder to exactly `AoEFarm` (GitHub names it `Aoe-Farm-main`; under that name the game does not see the addon).
+3. Move it into `World of Warcraft/_forever_/Interface/AddOns/`, so that `AoEFarm.toc` lies at `Interface/AddOns/AoEFarm/AoEFarm.toc`.
+4. Start the game. If it was running, log out to the character screen and check that *AoE Farm* is ticked under **AddOns**; if it is not in the list, quit the game and start it again.
+
+With git instead: `git clone https://github.com/TimothyRoth/Aoe-Farm.git AoEFarm` inside the `AddOns` folder, and `git pull` there to update. To update a ZIP install, replace the folder with a fresh download; your settings are kept, they live in the game's `WTF` folder.
+
 ## First steps
 
-1. Carry a few spare shields that are already bound to you.
-2. Type `/aoe`, open *Settings*, and under **In the middle of a fight** click the swap key box and press the key you want.
+1. Carry a few spare shields that are already bound to you (put each on once).
+2. Type `/aoe`. The window opens on the *Overview*; click *Settings*.
+3. Under **In the middle of a fight**, click the swap key box and press the key you want. That key puts on the freshest shield, in a fight as well.
+4. If the tiles sit in a bad place, click *Move the tiles*, drag them, click *Done*.
 
-That is all. Everything else works by itself and can be switched off one by one.
+That is all. Everything else works by itself, and every part has its own switch in the settings.
 
 ## What you get
 
@@ -93,10 +104,6 @@ What it does to your character and account, and when:
 - it binds the swap key **you** press in the settings, and refuses a key that already does something;
 - it makes a macro when **you** click *Make macro*;
 - it resets your dungeons when **you** click `RESET DUNGEON`.
-
-## Installing
-
-Copy the folder `AoEFarm` into `World of Warcraft/_forever_/Interface/AddOns/` and restart the game.
 
 ## Not in here
 
