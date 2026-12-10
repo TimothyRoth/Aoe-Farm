@@ -55,7 +55,7 @@ Outside a fight the swap key simply puts on the freshest shield.
 **One warning line** in the middle of the screen (it can be dragged elsewhere in move mode), only when something needs you:
 
 - `SWAP SHIELD - <key>` - press your swap key: the fresh shield is waiting for it (or automatic swap is off)
-- `SWAP SHIELD - PRESS YOUR MACRO` - the same, when you have an ability macro and no swap key
+- `SWAP SHIELD - PRESS YOUR MACRO` - the same, when you have an ability macro and no swap key; also when the shield is broken and the macro takes the next one
 - `SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS` - in a fight without a swap key: right-click the fresh shield in your bags, and pick a key after the fight
 - `SWAP SHIELD - PICK A KEY: /AOE` - outside a fight without a swap key
 - `SWAP SHIELD - CLOSE THE MERCHANT WINDOW` - in a fight with a merchant window open: there a key press would sell the shield, so nothing is placed ready until the window is closed
@@ -121,7 +121,9 @@ AoE Farm finds out by itself what the game allows and uses the first way that wo
 
 1. It puts the fresh shield on by itself.
 2. If the game refuses that: it places the fresh shield ready in a bag slot and shows `SWAP SHIELD - <your key>`, with a sound. One press of your swap key, or of an ability macro, puts it on.
-3. If the game refuses even that: from the next fight on the swap key goes through the shields that were in your bags when the fight began, one per press.
+3. If the game refuses even that: from the next fight on the swap key goes through the shields that were in your bags when the fight began, one per press. An ability macro goes through the same shields, but it cannot see durability: it takes the next one only once the shield on your arm is broken, and only if the game then no longer counts that shield as worn (the *Shield swap* tab says so once it has been seen).
+
+Without a swap key and without an ability macro nothing can put a shield on in a fight the game has locked: then the warning asks you to right-click the fresh shield in your bags. So pick a swap key - it is one click on the *Shield swap* tab.
 
 The *Shield swap* tab says in a sentence which of these the game currently allows.
 

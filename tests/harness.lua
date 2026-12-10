@@ -37,6 +37,7 @@ local function Reset()
 		bags = { [0] = { size = 8, items = {} }, [1] = { size = 6, items = {} } },
 		worn = { [16] = { id = 300, cur = 90, max = 90 }, [17] = { id = 100, cur = 50, max = 100 } },
 		cursor = nil, timers = {}, chat = {}, cached = {},
+		brokenCounts = true, wornUnknown = false,
 		blockPickup = false, blockEquip = false, equipDoesNothing = false, moveDoesNothing = false, uncached = {},
 		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
 		inside = false, resets = 0, grouped = false, leader = false,
@@ -121,6 +122,16 @@ function SecureHandlerWrapScript(frame, script, header, pre)
 	frame.snippet = assert(loadstring("local self, button, down = ...\n" .. pre))
 end
 function PlayerInCombat() return W.combat end
+function GetItemSubClassInfo(class, sub) return (class == 4 and sub == 6) and "Shields" or "Other" end
+function SecureCmdOptionParse(text)  -- "[worn:Shields] 1" and "[noworn:Shields] 1", as the game answers them
+	local no, kind, rest = text:match("^%[(n?o?)worn:([^%]]+)%]%s*(.*)$")
+	assert(kind, "a macro condition the fake does not know: " .. text)
+	local it = W.worn[17]
+	local worn = kind == "Shields" and it ~= nil and it.max ~= nil and (it.cur > 0 or W.brokenCounts)
+	if W.wornUnknown then worn = false end          -- a client that does not know the word
+	if (no == "no") ~= (worn and true or false) then return rest end
+	return nil
+end
 function GetItemSpell(id) return id == 202 and "Drink" or nil end
 function hooksecurefunc() end
 UISpecialFrames = {}
@@ -355,7 +366,11 @@ end
 local function PressAbility()        -- a macro of the player's: /click AoEFarmAuto LeftButton 1
 	local b = AoEFarmAuto
 	if b.scripts.PreClick then b.scripts.PreClick(b, "LeftButton", true) end
+	b.inSnippet = true
+	b.snippet(b, "LeftButton", true)
+	b.inSnippet = false
 	RunMacro(b.attr.macrotext)
+	if b.scripts.PostClick then b.scripts.PostClick(b, "LeftButton", true) end
 end
 local function Merchant(on)          -- a merchant window opens or closes
 	W.merchant = on
@@ -743,7 +758,7 @@ Reset(); Shields(); W.blockEquip = true; W.key = "F5"
 Login({ stage = true })
 A = AoEFarm
 eq(A.Launch().bag * 1000 + A.Launch().slot, 1006, "the launch slot is the last free bag slot")
-eq(AoEFarmAuto.attr.macrotext, "/use [combat] 1 6", "the ability button points at it")
+eq(AoEFarmAuto.attr.aoelaunch, "/use [combat] 1 6", "the ability button points at it")
 eq(AoEFarmSwapButton.attr.aoelaunch, "/use [combat] 1 6", "the swap key points at it as well")
 eq(AoEFarmSwapButton.attr.aoemt1, nil, "and has no list of its own then: no press may use a slot a shield has left")
 PressAbility()
@@ -1454,6 +1469,83 @@ do  -- a merchant window in the middle of a fight: no key press sells anything
 	eq(#W.sold, 0, "and sells nothing")
 	Combat(false); Advance(1)
 	NoErrors("no error with full bags at a merchant")
+end
+
+do  -- the game refuses both automatic ways (as seen on 2026-12-10): the ability macro takes the next shield once none is sound
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true
+	W.brokenCounts = false                           -- this client does not call a broken shield "worn"
+	Login({ stage = true, combatBlocked = "blocked: EquipCursorItem()", stageBlocked = "blocked: PickupContainerItem()" })
+	local A = AoEFarm
+	A.MakeAbilityMacro("Consecration"); W.cursor = nil
+	eq(A.Launch(), nil, "laying ready is refused: no launch slot")
+	eq(AoEFarmAuto.attr.aoeworn, "[noworn:Shields] 1", "the ability button asks the game whether a sound shield is on")
+	eq(AoEFarmAuto.attr.aoemt1, "/use [combat] 0 1", "and has the list of fresh shields")
+	PressAbility()
+	eq(#W.used, 0, "outside a fight an ability press does nothing")
+	Combat(true)
+	PressAbility(); PressAbility(); PressAbility()
+	eq(W.worn[17].cur, 50, "in a fight with a sound shield ability presses change nothing")
+	Wear(1); Advance(1)
+	PressAbility(); PressAbility()
+	eq(W.worn[17].cur, 1, "nor with a shield that is nearly worn out: the game still calls it worn")
+	eq(A.AlertText(), "SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS", "there the warning asks for the player")
+	Wear(0); Advance(1)
+	eq(AoEFarmDB.brokenWorn, false, "the shield breaks: noted that the game no longer calls it worn")
+	eq(A.AlertText(), "SWAP SHIELD - PRESS YOUR MACRO", "and the warning points at the macro")
+	PressAbility(); Advance(1)
+	eq(W.worn[17].cur, 100, "the next ability press puts the freshest shield on")
+	ok(Chat("shield swapped"), "and the change is announced")
+	eq(AoEFarmDB.diag.auto and AoEFarmDB.diag.auto.used, 1, "noted for later")
+	PressAbility(); PressAbility(); PressAbility()
+	eq(W.worn[17].cur, 100, "more presses change nothing")
+	W.worn[17].cur = 0; Fire("UPDATE_INVENTORY_DURABILITY"); Advance(1)
+	PressAbility(); Advance(1)
+	eq(W.worn[17].id, 101, "that one breaks too: the next of the list")
+	W.worn[17].cur = 0; Fire("UPDATE_INVENTORY_DURABILITY"); Advance(1)
+	PressAbility(); PressAbility(); PressAbility(); Advance(1)
+	eq(W.worn[17].cur, 0, "the list is used up: nothing more, and never the broken ones again")
+	eq(#W.used, 0, "nothing else was ever used")
+	Combat(false); Advance(2)
+	NoErrors("no error with the ability macro's list")
+
+	-- a press that comes before the swap has arrived does not take the next shield as well
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.brokenCounts = false
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
+	Combat(true)
+	Wear(0); Advance(1)
+	local b = AoEFarmAuto
+	b.inSnippet = true
+	b.snippet(b, "LeftButton", true); local first = b.attr.macrotext
+	b.snippet(b, "LeftButton", true); local second = b.attr.macrotext
+	b.snippet(b, "LeftButton", true); local third = b.attr.macrotext
+	b.inSnippet = false
+	eq(first, "/use [combat] 0 1", "the first press with a broken shield takes the first of the list")
+	eq(second, "", "the press right after it only waits")
+	eq(third, "/use [combat] 0 2", "and only the one after that goes on")
+	Combat(false); Advance(2)
+
+	-- a client that still calls a broken shield worn: the macro can do nothing, and nothing happens
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.brokenCounts = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
+	AoEFarm.MakeAbilityMacro("Consecration"); W.cursor = nil
+	Combat(true)
+	Wear(0); Advance(1)
+	eq(AoEFarmDB.brokenWorn, true, "a client that calls a broken shield worn: noted")
+	PressAbility(); PressAbility(); PressAbility()
+	eq(W.worn[17].cur, 0, "there the ability macro swaps nothing")
+	eq(AoEFarm.AlertText(), "SHIELD BROKEN - REPAIR" == nil or "SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS", "and the warning asks for the player")
+	Combat(false); Advance(2)
+	eq(W.worn[17].cur, 100, "after the fight the addon swaps by itself, as always")
+
+	-- a client that does not know the word at all: the list must never be handed to the macro
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.wornUnknown = true
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
+	eq(AoEFarmAuto.attr.aoeworn, nil, "the game does not know the condition: the ability button gets no list to go through")
+	Combat(true)
+	PressAbility(); PressAbility(); PressAbility()
+	eq(W.worn[17].cur, 50, "so ability presses never swap a sound shield away")
+	Combat(false); Advance(1)
+	NoErrors("no error on such clients")
 end
 
 do  -- the pages of the window

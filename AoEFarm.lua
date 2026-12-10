@@ -590,7 +590,9 @@ end
 --      buttons point at. The next press of the swap key - or of any macro of the player's that
 --      clicks AoEFarmAuto, an ability macro for example - puts it on;
 --   3. the swap key's own list of shields, written before the fight - only while there is no
---      launch slot, so that no key press ever "uses" a slot a shield has left.
+--      launch slot, so that no key press ever "uses" a slot a shield has left. An ability
+--      macro goes through the same list, but only while no sound shield is on: the game's
+--      own macro condition [noworn:Shields] decides that, at the moment of the press.
 -- ---------------------------------------------------------------------------------------------
 
 local launch                 -- { bag, slot }: this fight's launch slot; only changes out of combat
@@ -646,6 +648,12 @@ local function TrackWear()          -- after every look at the worn shield
 		fightWear = fightWear + (wearFrom.cur - w.cur)
 	end
 	wearFrom = (w.isShield and w.cur) and { id = w.id, cur = w.cur } or nil
+	-- a broken shield on the arm: does the game's macro condition still call it worn?
+	if w.isShield and w.cur == 0 and swap.wornOK and swap.brokenAsked ~= w.id then
+		swap.brokenAsked = w.id                                -- once per shield
+		local fine, worn = pcall(SecureCmdOptionParse, "[worn:" .. swap.kind .. "] 1")
+		if fine then db.brokenWorn = worn and true or false end
+	end
 end
 
 local function FightOver()
@@ -888,7 +896,8 @@ end
 -- they point at cannot be changed in a fight, so it is written before it.
 --   AoEFarmSwapButton: the swap key. The launch slot, then the next shield of its list; a
 --     press outside a fight goes to the plain swap instead.
---   AoEFarmAuto: the launch slot only, so a macro may click it with every ability press.
+--   AoEFarmAuto: for a macro that clicks it with every ability press. The launch slot; without
+--     one, the next shield of the list - but only while no sound shield is on.
 local function SecureButton(name)
 	local b = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate")
 	b:RegisterForClicks("AnyDown", "AnyUp")
@@ -911,6 +920,40 @@ SecureHandlerWrapScript(keyButton, "OnClick", keyHeader, [[
 	self:SetAttribute("aoeidx", i)
 	self:SetAttribute("macrotext", self:GetAttribute("aoemt" .. i) or self:GetAttribute("aoelaunch") or "")
 ]])
+-- The ability macro's button. Its snippet cannot see durability, but it can ask the game's own
+-- macro conditions: [noworn:Shields] holds when no shield is on - and, where the game does not
+-- count a broken shield as worn, when the shield has just broken. Then the press takes the
+-- next shield of the list; the press after that only waits, so that the swap can arrive.
+SecureHandlerWrapScript(autoButton, "OnClick", keyHeader, [[
+	if not down then return end
+	local line = self:GetAttribute("aoelaunch") or ""
+	local test = self:GetAttribute("aoeworn")
+	if line == "" and test and PlayerInCombat() then
+		if not SecureCmdOptionParse(test) then
+			self:SetAttribute("aoewait", nil)               -- a sound shield is on
+		elseif self:GetAttribute("aoewait") then
+			self:SetAttribute("aoewait", nil)
+		else
+			local i = (self:GetAttribute("aoeidx") or 0) + 1
+			self:SetAttribute("aoeidx", i)
+			self:SetAttribute("aoewait", 1)
+			line = self:GetAttribute("aoemt" .. i) or ""
+		end
+	end
+	self:SetAttribute("macrotext", line)
+]])
+function swap.WornTest()            -- "[noworn:Shields] 1", once the game has shown that it knows the word
+	local w = S.worn
+	local name = (C_Item and C_Item.GetItemSubClassInfo) or GetItemSubClassInfo
+	swap.kind = swap.kind or (name and name(4, 6)) or nil      -- armor, shields: in the client's language
+	if type(swap.kind) ~= "string" or swap.kind == "" or not SecureCmdOptionParse then return nil end
+	if swap.wornOK == nil and w.isShield and w.cur and w.cur > 0 then   -- asked once: a sound shield must count as worn
+		local fine, worn = pcall(SecureCmdOptionParse, "[worn:" .. swap.kind .. "] 1")
+		swap.wornOK = fine and worn and true or false
+	end
+	return swap.wornOK and ("[noworn:" .. swap.kind .. "] 1") or nil
+end
+
 -- At an open merchant window a "use" sells what it points at. Nothing is laid ready while one
 -- is open in a fight (Stage, KeepLaunchClear); should a press still point at something - full
 -- bags, the key's own list - the merchant window is closed before the press acts.
@@ -927,6 +970,17 @@ keyButton:SetScript("PreClick", function(_, _, down)
 end)
 autoButton:SetScript("PreClick", function()
 	if db then Safe(swap.Guard, false) end
+end)
+autoButton:SetScript("PostClick", function(_, _, down)     -- noted: did the macro ever take a shield from the list?
+	if not (down and db and InCombatLockdown()) then return end
+	local i = autoButton:GetAttribute("aoeidx") or 0
+	if i > (swap.autoSeen or 0) then
+		swap.autoSeen = i
+		local n = Note("auto")
+		n.used = (n.used or 0) + 1
+		swap.at, swap.wasCombat = GetTime(), false          -- so the change is announced
+		C_Timer.After(0.9, Verify)
+	end
 end)
 keyButton:SetScript("PostClick", function(_, _, down)
 	if not (down and db and InCombatLockdown()) then return end
@@ -952,7 +1006,8 @@ UpdateKeyList = function()
 		launch = { bag = f.bag, slot = f.slot }
 	end
 	local launchLine = launch and format("/use [combat] %d %d", launch.bag, launch.slot) or nil
-	autoButton:SetAttribute("macrotext", launchLine or "")
+	autoButton:SetAttribute("macrotext", "")
+	autoButton:SetAttribute("aoelaunch", launchLine)
 	keyButton:SetAttribute("aoelaunch", launchLine)
 
 	-- the key's own list, one shield per press - only without a launch slot: a shield that is
@@ -969,6 +1024,12 @@ UpdateKeyList = function()
 	for i = n + 1, MAX_KEY_SWAPS do keyButton:SetAttribute("aoemt" .. i, nil) end
 	keyButton:SetAttribute("aoeidx", 0)
 	keyButton:SetAttribute("macrotext", "")
+	-- the ability macro's button: the same list, taken from only while no sound shield is on
+	for i = 1, MAX_KEY_SWAPS do autoButton:SetAttribute("aoemt" .. i, keyButton:GetAttribute("aoemt" .. i)) end
+	autoButton:SetAttribute("aoeworn", n > 0 and swap.WornTest() or nil)
+	autoButton:SetAttribute("aoeidx", 0)
+	autoButton:SetAttribute("aoewait", nil)
+	swap.autoSeen = 0
 end
 
 -- The swap key, picked in the window. A key that already does something is never taken.
@@ -1446,7 +1507,9 @@ local function AlertText()
 			-- this fight the key points at nothing (laying ready was just refused, the list comes after it)
 			if key and refused and not CanStage() and stage.listed == 0 then key = nil end
 			if key then return "SWAP SHIELD - " .. key end
-			if refused and hasAbilityMacro and Staged() then return "SWAP SHIELD - PRESS YOUR MACRO" end
+			if refused and hasAbilityMacro and (Staged() or (w.cur == 0 and db.brokenWorn == false and stage.listed > 0)) then
+				return "SWAP SHIELD - PRESS YOUR MACRO"
+			end
 			-- no key: in a fight none can be picked, but a right-click in the bags always works
 			return inCombat and "SWAP SHIELD - RIGHT-CLICK IT IN YOUR BAGS" or "SWAP SHIELD - PICK A KEY: /AOE"
 		end
@@ -2614,6 +2677,8 @@ RefreshWindow = function()
 				text = "The game does not let an addon equip a shield in a fight. AoE Farm places the fresh one ready, SWAP SHIELD shows, and your swap key or an ability macro equips it."
 			else
 				text = "The game does not let an addon equip a shield in a fight. Your swap key equips the next of the shields that were in your bags when the fight began."
+				if not SwapKey() then text = text .. " You have no swap key yet: pick one below." end
+				if db.brokenWorn == false then text = text .. " An ability macro does the same by itself once the shield is broken." end
 			end
 		elseif db.diag and db.diag.combatSwap and db.diag.combatSwap.ok then
 			text = "The game lets AoE Farm swap shields in a fight by itself. The key and the macros are only a backup."
