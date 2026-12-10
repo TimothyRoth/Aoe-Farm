@@ -1617,7 +1617,25 @@ do  -- what a press of the swap key in a fight came to is noted, and said when i
 	Combat(true); Wear(1); Advance(1.5)
 	PressKey(); Advance(1)
 	eq(AoEFarmDB.diag.key.why, "no shield in the list", "a press without a fresh shield in the bags is noted as that")
+	eq(AoEFarmDB.diag.key.log[1], "1  -> no shield in the list", "and logged with the list index")
 	ok(Chat("has no fresh shield for this fight"), "and said")
+	Combat(false); Advance(2)
+
+	-- a game that does not run the button's snippet: the first shield still goes on, and it is noted
+	Reset(); Shields(); W.blockEquip = true; W.blockPickup = true; W.key = "F5"
+	Login({ stage = true, combatBlocked = "x", stageBlocked = "y" })
+	eq(AoEFarmSwapButton.attr.macrotext, "/use [combat] 0 1", "the first shield is written into the button before the fight")
+	Combat(true); Wear(1); Advance(1.5)
+	b = AoEFarmSwapButton
+	b.scripts.PreClick(b, "LeftButton", true)
+	RunMacro(b.attr.macrotext)                       -- no snippet in between
+	b.scripts.PostClick(b, "LeftButton", true)
+	Advance(1)
+	eq(W.worn[17].cur, 100, "without the snippet a press still puts the first shield on")
+	k = AoEFarmDB.diag.key
+	eq(k.nosnippet, 1, "and it is noted that the snippet did not run")
+	eq(k.ok, 1, "and that the press worked")
+	eq(k.log[#k.log], "- (at once) -> ok", "with a log line")
 	Combat(false); Advance(2)
 	NoErrors("no error noting key presses")
 end

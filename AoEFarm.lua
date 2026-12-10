@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.3"
+local VERSION = "1.2.4"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -729,16 +729,22 @@ function swap.Refused(text)         -- what the game said within a second of suc
 	if not (p and type(text) == "string" and GetTime() - p.at <= 1) then return end
 	if not p.err then p.err = text elseif #p.err < 150 and not p.err:find(text, 1, true) then p.err = p.err .. " | " .. text end
 end
+function swap.Log(p, result)         -- the last twelve presses, one line each: "<list index> <what ran> -> <result> [<what the game said>]"
+	local n = Note(p.who)
+	n.log = n.log or {}
+	n.log[#n.log + 1] = format("%s %s -> %s%s", tostring(p.idx or "-"), tostring(p.line), result, p.err and (" [" .. p.err .. "]") or "")
+	if #n.log > 12 then table.remove(n.log, 1) end
+end
 function swap.PressFailed()
 	local p = swap.press
 	swap.press = nil
 	local n = Note(p.who)
 	if p.from ~= swap.Mark() then       -- another shield is on after all
 		n.ok = (n.ok or 0) + 1
-		return
+		return swap.Log(p, "ok")
 	end
 	n.failed = (n.failed or 0) + 1
-	n.err = p.err
+	n.err = p.err or n.err              -- the last thing the game said to a failed press
 	local bag, slot = (p.line or ""):match("(%d+) (%d+)$")
 	local info = bag and C.GetContainerItemInfo(tonumber(bag), tonumber(slot))
 	local say
@@ -757,6 +763,7 @@ function swap.PressFailed()
 		say = "the swap key was pressed, but the game did not put the shield on."
 	end
 	if p.err and p.line and p.line ~= "" then say = say .. " The game said: " .. p.err end
+	swap.Log(p, n.why)
 	if p.who == "key" and GetTime() - (swap.saidPress or -60) > 20 then
 		swap.saidPress = GetTime()
 		Print(say)
@@ -921,6 +928,8 @@ local function OnShieldChanged()    -- the off-hand item changed
 		if GetTime() - swap.press.at < 3 then
 			local n = Note(swap.press.who)
 			n.ok = (n.ok or 0) + 1
+			swap.press.line = swap.press.line or "(at once)"
+			swap.Log(swap.press, "ok")
 		end
 		swap.press = nil
 	end
@@ -1047,7 +1056,11 @@ keyButton:SetScript("PostClick", function(_, _, down)
 	local n = Note("key")               -- noted: the press, what it ran, and in Verify what came of it
 	n.pressed = (n.pressed or 0) + 1
 	n.listed, n.line = stage.listed, keyButton:GetAttribute("macrotext") or ""
-	if swap.press then swap.press.line = keyButton:GetAttribute("macrotext") or "" end   -- none: the shield is on already
+	-- did the button's own snippet run? It counts the presses of a fight in "aoeidx".
+	local idx = keyButton:GetAttribute("aoeidx") or 0
+	if idx == (swap.keyIdx or 0) then n.nosnippet = (n.nosnippet or 0) + 1 end
+	swap.keyIdx = idx
+	if swap.press then swap.press.line, swap.press.idx = n.line, idx end   -- none: the shield is on already
 	swap.at, swap.wasCombat = GetTime(), false   -- so the change is announced
 	C_Timer.After(0.9, Verify)
 end)
@@ -1087,7 +1100,10 @@ UpdateKeyList = function()
 	stage.listed = n
 	for i = n + 1, MAX_KEY_SWAPS do keyButton:SetAttribute("aoemt" .. i, nil) end
 	keyButton:SetAttribute("aoeidx", 0)
-	keyButton:SetAttribute("macrotext", "")
+	-- the first shield is written in at once: a press then finds it even where the game
+	-- should not run the button's snippet (which goes on to the next one per press)
+	keyButton:SetAttribute("macrotext", keyButton:GetAttribute("aoemt1") or "")
+	swap.keyIdx = 0
 	-- the ability macro's button: the same list, taken from only while no sound shield is on
 	for i = 1, MAX_KEY_SWAPS do autoButton:SetAttribute("aoemt" .. i, keyButton:GetAttribute("aoemt" .. i)) end
 	autoButton:SetAttribute("aoeworn", n > 0 and swap.WornTest() or nil)
