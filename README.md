@@ -10,7 +10,7 @@ A small addon for **WoW Forever** (interface 16001) for shield AoE farming, buil
 2. Unpack it into `World of Warcraft/_forever_/Interface/AddOns/`. The zip holds one folder, `AoEFarm`, with everything in it; nothing to rename. `AoEFarm.toc` then lies at `Interface/AddOns/AoEFarm/AoEFarm.toc`.
 3. Start the game. If it was running, log out to the character screen and check that *AoE Farm* is ticked under **AddOns**; if it is not in the list, quit the game and start it again.
 
-To update, download the zip again and unpack it over the old folder; your settings are kept, they live in the game's `WTF` folder. All versions are on the [releases page](https://github.com/TimothyRoth/Aoe-Farm/releases).
+To update, download the zip again and unpack it over the old folder; your settings are kept, they live in the game's `WTF` folder. When a newer version is out and someone in your guild or group already has it, AoE Farm says so in chat every time you log in or reload (see *A newer version* below). All versions are on the [releases page](https://github.com/TimothyRoth/Aoe-Farm/releases).
 
 With git instead: `git clone https://github.com/TimothyRoth/Aoe-Farm.git AoEFarm` inside the `AddOns` folder, and `git pull` there to update. (GitHub's own **Code > Download ZIP** works too, but its folder is named `Aoe-Farm-main` and must be renamed to exactly `AoEFarm`.)
 
@@ -112,6 +112,8 @@ Everything a chat command does is also a button or switch in the window; the com
 - `/aoe keep` - the *Bags* tab with the keep list; `/aoe keep [item]` (shift-click the item) puts it on the list or takes it off (the box and the entries on the *Bags* tab).
 - `/aoe move` - move mode (*Move the tiles* in the settings).
 - `/aoe help` - the list of commands in chat.
+- A newer version: AoE Farm says in chat when one is out and where to get it, with every login and reload until you have installed it, and the window's header shows it next to your version. *Say in chat when a newer version is out* in the settings switches that off.
+- `/aoe update` - where to get the newest version: a small box with the download link, marked so that Ctrl+C copies it (*Get the newest version* in the settings, or a click on the version number in the window's header).
 
 To move things: click *Move the tiles* in the settings (or type `/aoe move`). The window steps aside; the tiles, the warning line and the reset button each get a blue handle to drag. Click *Done* when they sit right (or type `/aoe move` again). *Reset position* puts all three back. The window itself can be dragged by any empty spot and stays where you leave it.
 
@@ -144,6 +146,12 @@ AoE Farm keeps a ledger of what you loot: the coins that come in, and how many o
 
 The ledger belongs to the session. A session starts with your first fight and ends when you click *New session* (or type `/aoe new`), or when you have been logged out for more than 20 minutes; the next fight then starts a new one. It survives a reload and a short logout.
 
+## A newer version
+
+An addon cannot look at the internet, so AoE Farm cannot ask GitHub for the newest release. Instead it tells the AoE Farm of the players in your guild and your group which version it is - an addon message nobody sees in chat, a few characters when you log in and when someone joins your group. Whoever hears a higher version than their own gets a line in chat with every login and reload until the newer one is installed - which version is out, and the address of the releases page (`/aoe update` opens a box to copy it from); whoever hears an older one answers with their own.
+
+So the word spreads from player to player: you hear of a new version once someone in your guild or group has it. Playing alone and without a guild you hear nothing - the [releases page](https://github.com/TimothyRoth/Aoe-Farm/releases) always has the newest. A version nobody has confirmed for two weeks is forgotten. With *Say in chat when a newer version is out* switched off, nothing is sent, read or said.
+
 ## Other addons
 
 AoE Farm keeps to itself. It changes no setting of another addon and none of the game on its own, replaces no function, and adds only names of its own (a test checks that). On the bags it only draws: the marks are its own frames laid over the bag buttons of EllesmereUI Bags or the standard bags, which it neither moves nor writes to.
@@ -156,6 +164,7 @@ What it does to your character and account, and when:
 - it makes a macro when **you** click *Make macro*;
 - it resets your dungeons when **you** click `RESET DUNGEON`;
 - it sells grey items at a merchant when **you** click *Sell junk now*, or by itself once you switched that on;
+- it sends its version number to the AoE Farm of your guild and group, unseen (see *A newer version*; it has its own switch);
 - an item you drop on the keep list's box goes straight back to its place in your bags;
 - in a fight, your swap key or ability macro closes an open merchant window if the press would otherwise sell an item.
 

@@ -1317,6 +1317,95 @@ do  -- AFK is a secret at times (the game's chat lockdown): no error, and the cl
 	NoErrors("no error from a secret AFK flag")
 end
 
+do  -- a newer version: heard from another player's AoE Farm, and said with every login and reload
+	local sent = {}
+	rawset(_G, "C_ChatInfo", { RegisterAddonMessagePrefix = function(prefix) W.prefix = prefix; return true end,
+		SendAddonMessage = function(prefix, text, channel) sent[#sent + 1] = prefix .. " " .. text .. " " .. channel end })
+	rawset(_G, "IsInGuild", function() return W.guild end)
+	rawset(_G, "GetNumGroupMembers", function() return W.members or 0 end)
+	local function Hear(text, channel, prefix) Fire("CHAT_MSG_ADDON", prefix or "AoEFarm", text, channel or "GUILD", "Someone-Realm") end
+	Reset(); Shields(); W.guild = true
+	Login()
+	local mine = AoEFarmDB.diag.version
+	eq(W.prefix, "AoEFarm", "the addon's own message name is registered")
+	eq(#sent, 0, "nothing is sent in the first seconds")
+	Advance(9)
+	eq(sent[1], "AoEFarm " .. mine .. " GUILD", "then the guild is told this version")
+	eq(#sent, 1, "and nobody else, alone")
+	Hear(mine); Hear("99.0.0", "GUILD", "SomeoneElse"); Hear("rubbish"); Hear("99.0.0.1"); Hear("1.2"); Hear("1234.0.0"); Hear(nil)
+	eq(AoEFarmDB.newest, nil, "the same version, other addons and rubbish mean nothing")
+	ok(not Chat("is out"), "and nothing is said")
+	Hear("0.9.0"); Hear("0.9.0"); Advance(6)
+	eq(#sent, 2, "an older version is answered, once")
+	eq(sent[2], "AoEFarm " .. mine .. " GUILD", "where it spoke, with this version")
+	Hear("0.9.0", "PARTY"); Hear(mine, "PARTY"); Advance(6)
+	eq(#sent, 2, "no answer once another one of this version has spoken")
+	Hear("0.9.0", "WHISPER"); Advance(6)
+	eq(#sent, 2, "and none to a whisper")
+	Hear("99.1.0")
+	ok(Chat("version 99%.1%.0 is out, you have " .. mine:gsub("%.", "%%.")), "a newer version is said in chat at once")
+	ok(Chat("github%.com/TimothyRoth/Aoe%-Farm/releases/latest"), "with the place to get it")
+	ok(Chat("/aoe update"), "and how to get that link to copy")
+	SlashCmdList.AOEFARM("update")
+	ok(AoEFarmUpdate and AoEFarmUpdate.shown, "/aoe update opens a box")
+	eq(AoEFarmUpdate.link.text, "https://github.com/TimothyRoth/Aoe-Farm/releases/latest", "with the link in it")
+	ok(AoEFarmUpdate.title.text:find("99%.1%.0 is out"), "and which version is out")
+	AoEFarmUpdate.link.scripts.OnTextChanged(AoEFarmUpdate.link, true)
+	eq(AoEFarmUpdate.link.text, "https://github.com/TimothyRoth/Aoe-Farm/releases/latest", "typing in it leaves the link as it is")
+	AoEFarmUpdate.link.scripts.OnEscapePressed(AoEFarmUpdate.link)
+	ok(not AoEFarmUpdate.shown, "Escape closes it")
+	eq(AoEFarmDB.newest, "99.1.0", "and kept")
+	W.chat = {}
+	Hear("99.1.0"); Hear("99.0.5")
+	ok(not Chat("is out"), "said once, not with every message")
+	eq(AoEFarmDB.newest, "99.1.0", "a version between the two changes nothing")
+	Hear("99.2.0")
+	ok(Chat("version 99%.2%.0 is out"), "a still newer one is said")
+	Advance(6)
+	eq(#sent, 2, "a newer version gets no answer")
+	SlashCmdList.AOEFARM(""); Advance(1)
+	ok(AoEFarmWindow.version.text:find("99%.2%.0 is out"), "the window's header says it too")
+	SlashCmdList.AOEFARM("")
+	local keptDB, keptChar = AoEFarmDB, AoEFarmCharDB
+	W.chat = {}
+	Login(keptDB, keptChar); Advance(9)
+	ok(Chat("version 99%.2%.0 is out"), "and it is said again after every reload")
+	W.grouped = true; W.members = 2; Fire("GROUP_ROSTER_UPDATE")
+	eq(sent[#sent], "AoEFarm " .. mine .. " PARTY", "someone joined the group: the group is told this version")
+	local n = #sent
+	W.members = 1; Fire("GROUP_ROSTER_UPDATE")
+	eq(#sent, n, "someone leaving is no reason")
+	AoEFarmDB.tellNew = false; W.chat = {}
+	Login(keptDB, keptChar); Advance(9)
+	ok(not Chat("is out"), "switched off: nothing is said")
+	eq(#sent, n, "and nothing is sent")
+	Hear("99.3.0"); Hear("0.9.0"); Advance(6)
+	eq(AoEFarmDB.newest, "99.2.0", "nor listened to")
+	eq(#sent, n, "nor answered")
+	SlashCmdList.AOEFARM(""); Advance(1)
+	eq(AoEFarmWindow.version.text, mine, "and the header shows the plain version")
+	SlashCmdList.AOEFARM("")
+	AoEFarmDB.tellNew = true; AoEFarmDB.newestAt = time() - 15 * 24 * 3600; W.chat = {}
+	Login(keptDB, keptChar); Advance(9)
+	ok(not Chat("is out"), "heard of more than two weeks ago and never again: forgotten")
+	eq(AoEFarmDB.newest, nil, "for good")
+	Reset(); Shields()
+	Login({ newest = mine, newestAt = time() }); Advance(9)
+	ok(not Chat("is out"), "the newer version is installed: nothing to say")
+	eq(AoEFarmDB.newest, nil, "and nothing kept")
+	rawset(_G, "C_ChatInfo", nil)
+	Reset(); Shields()
+	Login({ newest = "99.1.0", newestAt = time() }); Advance(9)
+	ok(Chat("version 99%.1%.0 is out"), "a client without such messages still says what it knows")
+	Reset(); Shields()
+	Login(); Advance(9)
+	SlashCmdList.AOEFARM("update")
+	ok(AoEFarmUpdate.shown and AoEFarmUpdate.title.text:find("newest version is always here"), "without a newer version the box still says where the newest is")
+	AoEFarmUpdate:Hide()
+	rawset(_G, "IsInGuild", nil); rawset(_G, "GetNumGroupMembers", nil)
+	NoErrors("no error around the newer version")
+end
+
 do  -- a window that never says it was closed must not keep the ledger shut
 	local MAIL, BANK, MERCHANT, AUCTION = 17, 8, 5, 21
 	rawset(_G, "Enum", { PlayerInteractionType = { Merchant = MERCHANT, Banker = BANK, MailInfo = MAIL, Auctioneer = AUCTION } })

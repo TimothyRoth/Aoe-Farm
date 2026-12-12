@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.8"
+local VERSION = "1.2.9"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -69,6 +69,7 @@ local DEFAULTS = {
 	runGold = true,       -- say what a dungeon run brought
 	sellJunk = false,     -- sell grey items when a merchant window opens
 	always = false,       -- show the tiles without a shield on
+	tellNew = true,       -- say in chat when another player's AoE Farm is newer than this one
 	minimapButton = true,
 	locked = true,
 	x = 0, y = 0,
@@ -1951,6 +1952,100 @@ local function HookBags()
 end
 
 -- ---------------------------------------------------------------------------------------------
+-- A newer version
+--
+-- An addon cannot look at the internet. What it can do is tell the AoE Farm of other players
+-- its version, unseen, over the guild and the group. Whoever hears a higher number than its
+-- own knows that a newer version is out, keeps that, and says so in chat with every login and
+-- reload until it is installed. Whoever hears a lower number answers with its own.
+-- ---------------------------------------------------------------------------------------------
+
+local news = { PREFIX = "AoEFarm", URL = "github.com/TimothyRoth/Aoe-Farm/releases/latest", KEEP = 14 * 24 * 3600,
+	sent = {}, answer = {}, size = 0 }
+
+function news.Parse(text)           -- "1.2.8" -> 1002008; nil for anything that is no version
+	if type(text) ~= "string" or (issecretvalue and issecretvalue(text)) or #text > 11 then return nil end
+	local a, b, c = text:match("^(%d%d?)%.(%d%d?%d?)%.(%d%d?%d?)$")
+	return a and (tonumber(a) * 1000000 + tonumber(b) * 1000 + tonumber(c)) or nil
+end
+
+function news.Newer()               -- the newer version heard of, or nil
+	local known, mine = news.Parse(db.newest), news.Parse(VERSION)
+	if known and mine and known > mine and time() - (tonumber(db.newestAt) or 0) < news.KEEP then return db.newest end
+	return nil
+end
+
+function news.Label()               -- for the window's header
+	local newer = db.tellNew and news.Newer()
+	return newer and (VERSION .. "   |cffffd200" .. newer .. " is out - click|r") or VERSION
+end
+
+function news.Tell()
+	local newer = db.enabled and db.tellNew and news.Newer()
+	if not newer then return end
+	news.told = newer
+	Print(format("version %s is out, you have %s. Get it at |cffffd200%s|r - /aoe update shows that link to copy.", newer, VERSION, news.URL))
+end
+
+function news.Send(channel, answer)  -- an answer is always sent; the rest at most every ten seconds
+	local send = C_ChatInfo and C_ChatInfo.SendAddonMessage
+	local now = GetTime()
+	if not send or (not answer and news.sent[channel] and now - news.sent[channel] < 10) then return end
+	news.sent[channel] = now
+	local fine, result = pcall(send, news.PREFIX, VERSION, channel)   -- where the game allows no such message, nothing is sent
+	Note("news")[channel] = fine and Plain(result) or tostring(result)   -- 0 is "sent"
+end
+
+function news.Broadcast()
+	if not (db.enabled and db.tellNew) then return end
+	if IsInGuild and IsInGuild() then news.Send("GUILD") end
+	if not IsInGroup then return end
+	if LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then news.Send("INSTANCE_CHAT") end
+	if IsInRaid and IsInRaid(LE_PARTY_CATEGORY_HOME) then
+		news.Send("RAID")
+	elseif IsInGroup(LE_PARTY_CATEGORY_HOME) then
+		news.Send("PARTY")
+	end
+end
+
+function news.Heard(prefix, text, channel)
+	if not (db.enabled and db.tellNew) then return end
+	if issecretvalue and (issecretvalue(prefix) or issecretvalue(text) or issecretvalue(channel)) then return end
+	if prefix ~= news.PREFIX then return end
+	local theirs, mine = news.Parse(text), news.Parse(VERSION)
+	if not (theirs and mine) then return end
+	local n = Note("news")
+	n.heard = (n.heard or 0) + 1
+	if theirs < mine then               -- an older one: answer a little later, unless someone else has by then
+		if (channel == "GUILD" or channel == "PARTY" or channel == "RAID" or channel == "INSTANCE_CHAT") and not news.answer[channel] then
+			news.answer[channel] = true
+			C_Timer.After(1 + math.random() * 4, function()
+				if news.answer[channel] then
+					news.answer[channel] = nil
+					Safe(news.Send, channel, true)
+				end
+			end)
+		end
+		return
+	end
+	news.answer[channel] = nil          -- one as new as this one has spoken: no answer needed
+	if theirs == mine then return end
+	local known = news.Newer()
+	if not known or theirs >= news.Parse(known) then db.newest, db.newestAt = text, time() end
+	if news.told ~= db.newest then news.Tell() end
+end
+
+function news.Login()
+	if not news.Newer() then db.newest, db.newestAt = nil, nil end   -- installed by now, or heard too long ago
+	if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then pcall(C_ChatInfo.RegisterAddonMessagePrefix, news.PREFIX) end
+	news.size = GetNumGroupMembers and Plain(GetNumGroupMembers()) or 0
+	C_Timer.After(8, function()             -- once the chat is there, after the game's own lines
+		Safe(news.Tell)
+		Safe(news.Broadcast)
+	end)
+end
+
+-- ---------------------------------------------------------------------------------------------
 -- The window: an overview of the session, and the settings
 -- ---------------------------------------------------------------------------------------------
 
@@ -2393,6 +2488,50 @@ local function ApplyMinimap()
 	if db.minimapButton then minimapIcons:Show(ADDON) else minimapIcons:Hide(ADDON) end
 end
 
+-- Where to get the newest version: a small box with the link in it, marked, so Ctrl+C takes it
+-- along (text in the chat can be neither clicked nor copied).
+function news.Show()
+	local box = news.box
+	if not box then
+		box = CreateFrame("Frame", "AoEFarmUpdate", UIParent)
+		news.box = box
+		box:SetSize(440, 136)
+		box:SetPoint("CENTER", 0, 140)
+		box:SetFrameStrata("DIALOG")
+		box:EnableMouse(true)
+		Fill(box, "BACKGROUND", 0.07, 0.08, 0.1, 0.97)
+		Outline(box, 0, 0, 0, 1)
+		box.title = WText(box, 13, 1, 1, 1)
+		box.title:SetPoint("TOPLEFT", 14, -13)
+		box.link = Input(box, 412, "")
+		box.link:SetMaxLetters(0)
+		box.link:SetPoint("TOPLEFT", 14, -38)
+		box.link:SetScript("OnTextChanged", function(_, typed)      -- the link stays the link
+			if typed then
+				box.link:SetText("https://" .. news.URL)
+				box.link:HighlightText()
+			end
+		end)
+		box.link:HookScript("OnEditFocusGained", function() box.link:HighlightText() end)
+		box.link:SetScript("OnEscapePressed", function() box:Hide() end)
+		box.link:SetScript("OnEnterPressed", function() box:Hide() end)
+		box.note = WText(box, 11, 0.62, 0.65, 0.71)
+		box.note:SetPoint("TOPLEFT", 14, -66)
+		box.note:SetWidth(412)
+		box.note:SetText("Ctrl+C copies the link. Open it in your browser, download AoEFarm.zip and unpack it over the old AoEFarm folder in Interface/AddOns. Your settings are kept.")
+		local close = FlatButton(box, "Close", 70, function() box:Hide() end)
+		close:SetPoint("BOTTOMRIGHT", -14, 10)
+		if UISpecialFrames then table.insert(UISpecialFrames, "AoEFarmUpdate") end
+	end
+	local newer = news.Newer()
+	box.title:SetText(newer and format("AoE Farm %s is out - you have %s. Get it here:", newer, VERSION)
+		or format("You have AoE Farm %s. The newest version is always here:", VERSION))
+	box.link:SetText("https://" .. news.URL)
+	box:Show()
+	box.link:SetFocus()
+	box.link:HighlightText()
+end
+
 local function BuildWindow()
 	local f = CreateFrame("Frame", "AoEFarmWindow", UIParent)
 	f:SetSize(WIN_W, 500)
@@ -2444,6 +2583,10 @@ local function BuildWindow()
 	local version = WText(head, 10, 0.45, 0.48, 0.54)
 	version:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 6, 1)
 	version:SetText(VERSION)
+	f.version = version
+	local get = CreateFrame("Button", nil, head)        -- a click on the version: where to get the newest
+	get:SetAllPoints(version)
+	get:SetScript("OnClick", function() Click(); Safe(news.Show) end)
 	local close = FlatButton(head, "x", 22, function() f:Hide() end)
 	close:SetPoint("RIGHT", -9, 1)
 	local master = Keep(Toggle(head, "", "enabled", SetEnabledFromBox, 78))
@@ -2736,11 +2879,17 @@ local function BuildWindow()
 
 	local general = Card(settings, "GENERAL")
 	general:SetPoint("TOPLEFT", warn, "BOTTOMLEFT", 0, -8)
-	Rows(general, 3)
+	Rows(general, 4)
 	local resetNow = FlatButton(general, "Reset dungeon now", 130, ResetDungeon)
-	resetNow:SetPoint("TOPLEFT", general, "TOPLEFT", L, -28 - 2 * 24 - 1)
+	resetNow:SetPoint("TOPLEFT", general, "TOPLEFT", L, -28 - 3 * 24 - 1)
 	At(Toggle(general, "Minimap button", "minimapButton", ApplyMinimap, COL_W), general, L, 1)
 	At(Toggle(general, "\"Reset dungeon\" button when you leave a dungeon", "showReset", nil, INNER - 20), general, L, 2)
+	At(Toggle(general, "Say in chat when a newer version is out", "tellNew", function()
+		version:SetText(news.Label())
+		if db.tellNew then news.Tell(); news.Broadcast() end
+	end, INNER - 20), general, L, 3)
+	local getNew = FlatButton(general, "Get the newest version", 150, news.Show)
+	getNew:SetPoint("LEFT", resetNow, "RIGHT", 8, 0)
 	local slash = WText(general, 11, 0.45, 0.48, 0.54)
 	slash:SetPoint("TOPLEFT", general, "TOPLEFT", R, -32)
 	slash:SetText("/aoe help: all chat commands")
@@ -2753,6 +2902,7 @@ local function BuildWindow()
 		end
 	end
 	f:SetScript("OnShow", function()
+		version:SetText(news.Label())
 		f.RefreshWidgets()
 		Safe(RefreshWindow)
 	end)
@@ -3141,6 +3291,13 @@ end
 
 local events = {}
 
+events.CHAT_MSG_ADDON = function(prefix, text, channel) news.Heard(prefix, text, channel) end
+events.GROUP_ROSTER_UPDATE = function()     -- someone joined: they may have another version
+	local size = GetNumGroupMembers and Plain(GetNumGroupMembers()) or 0
+	if size > news.size then news.Broadcast() end
+	news.size = size
+end
+
 function events.PLAYER_LOGIN()
 	AoEFarmDB = AoEFarmDB or {}
 	AoEFarmCharDB = AoEFarmCharDB or {}
@@ -3184,6 +3341,7 @@ function events.PLAYER_LOGIN()
 	HookBags()
 	pcall(SetupMinimap)
 	TrackXP()
+	news.Login()
 	C_Timer.NewTicker(0.5, function() Safe(Tick) end)   -- first, so an error in the first look does not stop it
 	Safe(FullScan)
 	if not db.greeted then
@@ -3429,6 +3587,8 @@ SlashCmdList.AOEFARM = function(msg)
 		end
 	elseif msg == "move" then
 		Safe(SetMoveMode, db.locked)
+	elseif msg == "update" then
+		Safe(news.Show)
 	else
 		for _, line in ipairs({
 			"/aoe - the window with the settings",
@@ -3442,6 +3602,7 @@ SlashCmdList.AOEFARM = function(msg)
 			"/aoe sell - at a merchant: sell the grey items",
 			"/aoe keep - the keep list; /aoe keep [item] puts an item on it or takes it off",
 			"/aoe move - drag the tiles, the warning line and the reset button",
+			"/aoe update - where to get the newest version: the link, to copy",
 		}) do Print(line) end
 	end
 end
