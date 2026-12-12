@@ -3365,7 +3365,7 @@ local function BuildWindow()
 	At(Toggle(toss, "Fill in DELETE when the game wants it typed", "fillDelete", nil, INNER - 20), toss, L, 4)
 	local tossNote = OneLine(WText(toss, 11, 0.55, 0.58, 0.64), INNER - 20)
 	tossNote:SetPoint("TOPLEFT", toss, "TOPLEFT", L, -28 - 4 * 24 - 3)
-	tossNote:SetText("The x asks first. Never: the keep list, hearthstone, spare shields, in a fight.")
+	tossNote:SetText("No x on: the keep list, hearthstone, spare shields, in a fight.")
 
 	local keep = Card(bagsPage, "KEEP LIST")
 	keep:SetPoint("TOPLEFT", toss, "BOTTOMLEFT", 0, -8)

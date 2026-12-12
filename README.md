@@ -109,7 +109,7 @@ Everything a chat command does is also a button or switch in the window; the com
 <table>
   <tr>
     <td valign="top"><img src="screenshots/shield-swap.png" width="396" alt="The Shield swap tab: when to swap, the swap key, the two macros"></td>
-    <td valign="top"><img src="screenshots/bags.png" width="396" alt="The Bags tab: bag marks with look and colour, the keep list, selling junk"></td>
+    <td valign="top"><img src="screenshots/bags.png" width="396" alt="The Bags tab: bag marks with look and colour, destroying items, the keep list, selling junk and repairing at the merchant"></td>
   </tr>
   <tr>
     <td valign="top"><img src="screenshots/settings.png" width="396" alt="The Settings tab: tiles, session and dungeon runs, warnings, general"></td>
