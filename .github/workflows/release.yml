@@ -1,4 +1,6 @@
-# Pushing a tag like v1.2.3 publishes a GitHub release with AoEFarm.zip.
+# Pushing a tag like v1.2.3 publishes a GitHub release with AoEFarm.zip, and uploads the same
+# zip to CurseForge once the toc names the project (## X-Curse-Project-ID) and the repository
+# has the secret CF_API_KEY (a CurseForge API token). Until then that step does nothing.
 # The zip contains one folder, AoEFarm, ready to drop into Interface/AddOns. The README links
 # to releases/latest/download/AoEFarm.zip, so the file must keep that name.
 name: Release
@@ -15,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the tags and the history between them, for the changelog
 
       - name: Tag must match the version in the toc
         run: |
@@ -47,3 +51,18 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" AoEFarm.zip --title "AoE Farm ${GITHUB_REF_NAME#v}" --generate-notes
           fi
+
+      # what changed since the release before: one line per commit
+      - name: Write the changelog
+        run: |
+          before=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2> /dev/null || true)
+          git log --format='- %s' ${before:+"$before.."}"$GITHUB_REF_NAME" > changelog.md
+          cat changelog.md
+
+      # after the GitHub release, so that trouble here does not hold that one up; a tag pushed
+      # again uploads the zip once more, as a second file of that version
+      - name: Upload to CurseForge
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          CF_GAME_VERSION: ${{ vars.CF_GAME_VERSION }}
+        run: python3 .github/curseforge/upload.py AoEFarm.zip changelog.md
