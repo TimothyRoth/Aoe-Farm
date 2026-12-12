@@ -2011,9 +2011,9 @@ end
 --    one frame of our own that goes where the mouse is; which button the mouse is on is asked
 --    from the game a few times a second, so no bag button is hooked or written to.
 --  * When the game's own question wants DELETE typed, the word is filled in.
--- DeleteCursorItem() works only inside a click or key press of the player (HasRestrictions in
--- the API documentation), so the stack is destroyed in the x's own click and nowhere else. Not
--- in a fight: there the game lets no addon pick an item up.
+-- DeleteCursorItem() and C_Item.DeleteItem() work only inside a click or key press of the player
+-- (HasRestrictions in the API documentation), so the stack is destroyed in the x's own click and
+-- nowhere else. Not in a fight: there the game lets no addon pick an item up.
 -- ---------------------------------------------------------------------------------------------
 
 MARK.ARM, MARK.GAP = 6, 0.4    -- seconds the question stays open; a second click faster than this is a double click, no answer
@@ -2174,6 +2174,11 @@ do
 			return MARK.No(t, "that bag slot has changed")
 		end
 		t.had = MARK.Count(t.id)
+		-- the game's other way to destroy goes by the item itself, not by the hand: its GUID, if this game hands one out
+		if C_Item and C_Item.DeleteItem and C_Item.GetItemGUID and ItemLocation and ItemLocation.CreateFromBagAndSlot then
+			local fine, guid = pcall(function() return C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(t.bag, t.slot)) end)
+			if fine and type(guid) == "string" and not (issecretvalue and issecretvalue(guid)) then t.guid = guid end
+		end
 		MARK.tried = now
 		return t
 	end
@@ -2187,8 +2192,8 @@ do
 			if kind ~= nil then ClearCursor() end       -- whatever came up goes back
 			return MARK.No(t, "the game did not let it be picked up")
 		end
-		d.hand = GetCursorInfo() ~= nil                 -- for the author: still in the hand right after the call?
-		d.err, d.blocked = nil, nil
+		d.hand = t.hand                                 -- for the author: still in the hand right after DeleteCursorItem()?
+		d.second = t.second                             -- ... and was the second way tried (true), or did it throw (the text)?
 		local looks = 0
 		local function Look()
 			looks = looks + 1
@@ -2200,6 +2205,7 @@ do
 			if looks < 5 then
 				return C_Timer.After(0.3, function() Safe(Look) end)
 			end
+			d.refused = (t.hand and "in the hand" or "out of the hand") .. (t.second and ", second way: " .. tostring(t.second) or "")
 			local held, heldID = GetCursorInfo()
 			if held == "item" and heldID == t.id then ClearCursor() end     -- still in the hand: back to its place
 			MARK.No(t, "the game refused")
@@ -2213,9 +2219,19 @@ do
 	x:SetScript("OnClick", function()
 		local fine, t = Safe(MARK.Click)
 		if not (fine and t) then return end
+		local d = Note("destroy")
+		d.err, d.blocked = nil, nil
 		C.PickupContainerItem(t.bag, t.slot)
 		local kind, id = GetCursorInfo()
-		if kind == "item" and id == t.id then DeleteCursorItem() end
+		if kind == "item" and id == t.id then
+			DeleteCursorItem()
+			t.hand = GetCursorInfo() ~= nil
+			if t.hand and t.guid then                   -- still in the hand: back with it, and the game's other way, by the item itself
+				ClearCursor()
+				local fine, err = pcall(C_Item.DeleteItem, t.guid)
+				t.second = fine or tostring(err)
+			end
+		end
 		Safe(MARK.After, t, kind, id)
 	end)
 	x:SetScript("OnEnter", function() MARK.over = true; Safe(MARK.Say) end)
