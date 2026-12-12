@@ -1581,8 +1581,18 @@ do  -- dungeon runs: five an hour, and what each brought
 	eq(AoEFarmWindow.sessionCard.height, 138, "on a line of its own")
 	AoEFarmWindow.ShowPage("loot"); Advance(1)
 	ok(AoEFarmWindow.lootRuns.text:find("2 dungeon runs: on average"), "the loot page shows what the runs brought  (" .. tostring(AoEFarmWindow.lootRuns.text) .. ")")
+	ok(AoEFarmWindow.lootRuns.text:find("\nthe last"), "wider than the card: the last run goes on a second line, nothing is cut off")
+	ok(AoEFarmWindow.lootSub.text:find("\n= "), "and so does the sum of the line above")
+	local wideTop = AoEFarmWindow.lootRows[1].point[3]
+	W.wide = 1; AoEFarmWindow.ShowPage("loot"); Advance(1)          -- a font narrow enough for one line
+	ok(AoEFarmWindow.lootRuns.text:find("   %-   the last") and not AoEFarmWindow.lootRuns.text:find("\n"), "narrow enough: the runs on one line")
+	ok(AoEFarmWindow.lootSub.text:find(" = ") and not AoEFarmWindow.lootSub.text:find("\n"), "and the line above")
+	eq(AoEFarmWindow.lootRows[1].point[3], -126, "then the list begins where it always did")
+	eq(wideTop, -126 - 2 * 14, "and two second lines move it down by their height")
+	W.wide = nil; AoEFarmWindow.ShowPage("loot"); Advance(1)
 	AoEFarmDB.runGold = false; Advance(1)
 	eq(AoEFarmWindow.lootRuns.text, "", "switched off: not shown")
+	eq(AoEFarmWindow.lootRows[1].point[3], -108 - 14, "and its room is given back")
 	AoEFarmDB.runGold = true
 	AoEFarmWindow.ShowPage("overview")
 	local said = #W.chat

@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.11"
+local VERSION = "1.2.12"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -470,12 +470,32 @@ function Loot.WasReset()            -- the dungeons were reset: walking in again
 	if run and run.left then run.reset = true end
 end
 
-function Loot.RunLine()             -- for the loot page
+function Loot.RunLine()             -- for the loot page: on one line, and broken in two where that is too wide
 	local sum = cdb.session and cdb.session.runs
 	if not (sum and sum.n > 0) then return nil end
 	if sum.n == 1 then return format("1 dungeon run: %s in %s", Money(sum.g, true), Clock(sum.d)) end
-	return format("%d dungeon runs: on average %s in %s   -   the last: %s in %s", sum.n,
-		Money(sum.g / sum.n, true), Clock(sum.d / sum.n), Money(sum.lastG, true), Clock(sum.lastD))
+	local average = format("%d dungeon runs: on average %s in %s", sum.n, Money(sum.g / sum.n, true), Clock(sum.d / sum.n))
+	local last = format("the last: %s in %s", Money(sum.lastG, true), Clock(sum.lastD))
+	return average .. "   -   " .. last, average .. "\n" .. last
+end
+
+-- A small line of the Loot tab. It goes on one line if it is no wider than the card; if it is,
+-- the text broken where it reads best is taken. `measure` is a font string without a width, so
+-- it says how wide a text really is. Returns how many lines the text takes.
+function Loot.Fit(fs, measure, whole, broken, width)
+	local function Lines(text)
+		local n = 0
+		for part in (text .. "\n"):gmatch("(.-)\n") do
+			measure:SetText(part)
+			local w = Plain(measure:GetStringWidth())
+			n = n + max(1, math.ceil((w or 0) / width))
+		end
+		return n
+	end
+	local text = whole
+	if broken and Lines(whole) > 1 then text = broken end
+	fs:SetText(text)
+	return text == "" and 0 or Lines(text)
 end
 local function StartSession()
 	cdb.session = { start = time(), seen = time(), xp = 0, coin = 0, items = {}, itemValue = 0, base = 0, now = 0 }
@@ -3201,10 +3221,20 @@ local function BuildWindow()
 	f.lootItems:SetPoint("TOPLEFT", INNER / 3, -34)
 	f.lootTotal = Stat(lc, "TOTAL")
 	f.lootTotal:SetPoint("TOPLEFT", INNER / 3 * 2, -34)
-	f.lootSub = OneLine(WText(lc, 11, 0.55, 0.58, 0.64), INNER - 20)
+	-- two small lines that take a second line each when they are wider than the card (Loot.Fit)
+	f.lootSub = WText(lc, 11, 0.55, 0.58, 0.64)
 	f.lootSub:SetPoint("TOPLEFT", 10, -86)
-	f.lootRuns = OneLine(WText(lc, 11, 0.55, 0.58, 0.64), INNER - 20)     -- what the dungeon runs brought
+	f.lootRuns = WText(lc, 11, 0.55, 0.58, 0.64)                           -- what the dungeon runs brought
 	f.lootRuns:SetPoint("TOPLEFT", 10, -104)
+	for _, line in ipairs({ f.lootSub, f.lootRuns }) do
+		line:SetWidth(INNER - 20)
+		line:SetJustifyH("LEFT")
+		line:SetJustifyV("TOP")
+		line:SetSpacing(3)
+	end
+	f.lootMeasure = WText(lc, 11)                  -- never shown: it only says how wide a text is
+	f.lootMeasure:SetPoint("TOPLEFT", 10, -86)
+	f.lootMeasure:Hide()
 	f.lootRows = {}
 	for i = 1, Loot.ROWS do
 		local row = CheapRow(lc, i)
@@ -3484,7 +3514,7 @@ RefreshWindow = function()
 	local chrome = HEAD_H + TABS_H + 8 + PAD
 	if f.page == "loot" then
 		local s = cdb.session
-		local list, n = {}, 0
+		local list, n, subLines = {}, 0, 1
 		if s and s.coin then
 			local items = s.itemValue or 0
 			local repair = db.netRepair and s.repair or 0
@@ -3494,10 +3524,10 @@ RefreshWindow = function()
 			f.lootItems.value:SetText(Money(items, true))
 			f.lootTotal.value:SetText(Money(s.coin + items - repair, true))
 			f.lootTotal.caption:SetText(repair > 0 and "AFTER REPAIRS" or "TOTAL")
-			f.lootSub:SetText(format("Per hour: %s gold + %s loot%s = %s   (%s)",
-				Money(s.coin * hourly, true), Money(items * hourly, true),
-				repair > 0 and (" - " .. Money(repair * hourly, true) .. " repairs") or "",
-				Money((s.coin + items - repair) * hourly, true), Clock(elapsed)))
+			local parts = format("Per hour: %s gold + %s loot%s", Money(s.coin * hourly, true), Money(items * hourly, true),
+				repair > 0 and (" - " .. Money(repair * hourly, true) .. " repairs") or "")
+			local sum = format("= %s   (%s)", Money((s.coin + items - repair) * hourly, true), Clock(elapsed))
+			subLines = Loot.Fit(f.lootSub, f.lootMeasure, parts .. " " .. sum, parts .. "\n" .. sum, INNER - 20)
 			for id, count in pairs(s.items) do
 				local name, link, _, _, _, _, _, _, _, icon, price = GetItemInfo(id)
 				list[#list + 1] = { link = link or name or ("item " .. id), icon = icon, count = count,
@@ -3512,9 +3542,13 @@ RefreshWindow = function()
 			f.lootTotal.caption:SetText("TOTAL")
 			f.lootSub:SetText(db.enabled and "Starts with your first fight." or "AoE Farm is switched off.")
 		end
-		local runLine = db.runGold and s and s.coin and Loot.RunLine() or nil
-		f.lootRuns:SetText(runLine or "")
-		local top = runLine and 126 or 108             -- where the list begins
+		local runLine, runBroken
+		if db.runGold and s and s.coin then runLine, runBroken = Loot.RunLine() end
+		local runLines = Loot.Fit(f.lootRuns, f.lootMeasure, runLine or "", runBroken, INNER - 20)
+		local runsAt = 86 + 18 + (subLines - 1) * 14   -- a second line of the same text is 14 further down
+		f.lootRuns:ClearAllPoints()
+		f.lootRuns:SetPoint("TOPLEFT", f.lootCard, "TOPLEFT", 10, -runsAt)
+		local top = runsAt + (runLine and (18 + (runLines - 1) * 14) or 0) + 4     -- where the list begins: 108, or more
 		local first = max(0, min(f.lootAt or 0, #list - Loot.ROWS))     -- scrolled this far
 		f.lootAt = first
 		for i = 1, Loot.ROWS do
