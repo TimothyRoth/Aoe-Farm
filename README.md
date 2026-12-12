@@ -137,9 +137,9 @@ AoE Farm keeps a ledger of what you loot: the coins that come in, and how many o
 
 - selling to a vendor changes nothing, and neither does the bank, the mail, a trade, the auction house or throwing something away: what you looted stays looted;
 - a repair bill you pay at a merchant is taken off, because it is what the farm costs: the tile, the Overview (`AFTER REPAIRS`) and the Loot page show what is left. Everything the merchant repairs counts, the spare shields in your bags included, and so does damage from before the session. *Take repair bills off the gold per hour* in the settings switches that off; then the bill is ignored as before;
-- the clock stands while you are flagged AFK, and the time you were logged out does not count (*Stop the session clock while you are AFK or logged out*; a fight is never AFK). The game flags you after about five minutes without input, so those minutes still count;
+- the clock runs from the first fight on, waiting included: the half hour you stand around until the next dungeon run is free is part of what the farm brings in an hour. *Stop the session clock while you are AFK or logged out* in the settings (off to begin with) leaves out the time you are flagged AFK and the time you were logged out; a fight is never AFK, and the game flags you after about five minutes without input, so those minutes still count;
 - items count at vendor price (cloth or a blue you sell at the auction house is worth more than shown);
-- anything that comes in while a merchant, mailbox, bank, trade or auction window is open is not loot and is not counted;
+- anything that comes in while a merchant, mailbox, bank, trade or auction window is open is not loot and is not counted; once the window is closed, loot counts again after two seconds;
 - quest rewards count, and so does something you craft (the materials were counted when you looted them).
 
 The ledger belongs to the session. A session starts with your first fight and ends when you click *New session* (or type `/aoe new`), or when you have been logged out for more than 20 minutes; the next fight then starts a new one. It survives a reload and a short logout.

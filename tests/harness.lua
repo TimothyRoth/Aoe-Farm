@@ -319,7 +319,7 @@ local function Load()
 end
 local function Login(saved, char)
 	saved = saved or {}
-	if saved.v == nil then saved.v = 2 end                             -- settings of the current kind
+	if saved.v == nil then saved.v = 3 end                             -- settings of the current kind
 	if saved.stage == nil then saved.stage = false end                 -- the same
 	if saved.swapPct == nil then saved.swapPct = 3 end                 -- 3 of 100 points
 	if saved.wayV == nil then saved.wayV = 2 end                       -- ways of the current numbering
@@ -1250,9 +1250,19 @@ do  -- a repair bill comes off the gold per hour
 	NoErrors("no error around repairs")
 end
 
-do  -- the clock stands while AFK, and stood while logged out
+do  -- the clock stands while AFK, and stood while logged out - for whoever switches that on
 	Reset(); Shields()
 	Login()
+	eq(AoEFarmDB.pauseAFK, false, "the clock that stands while AFK is off to begin with")
+	Reset(); Shields()
+	Login({ v = 2, pauseAFK = true })
+	eq(AoEFarmDB.pauseAFK, false, "and is switched off once where it used to be on from the start")
+	AoEFarmDB.pauseAFK = true
+	local keptDB, keptChar = AoEFarmDB, AoEFarmCharDB
+	Login(keptDB, keptChar)
+	eq(AoEFarmDB.pauseAFK, true, "switched on again by the player, it stays on")
+	Reset(); Shields()
+	Login({ pauseAFK = true })
 	local A = AoEFarm
 	Combat(true); Combat(false)
 	Advance(600)
@@ -1286,6 +1296,74 @@ do  -- the clock stands while AFK, and stood while logged out
 	Login(keptDB, keptChar)
 	ok(AoEFarmCharDB.session and AoEFarmCharDB.session.away >= away + 599, "ten minutes logged out do not count either")
 	NoErrors("no error around AFK")
+end
+
+do  -- AFK is a secret at times (the game's chat lockdown): no error, and the clock stays as it is
+	Reset(); Shields()
+	Login({ pauseAFK = true })
+	Combat(true); Combat(false); Advance(60)
+	local s = AoEFarmCharDB.session
+	local SECRET = {}
+	rawset(_G, "issecretvalue", function(v) return v == SECRET end)
+	W.afk = SECRET; Advance(30)
+	eq(s.afk, nil, "an answer the game keeps to itself is no AFK")
+	W.afk = true; Advance(5)
+	ok(s.afk ~= nil, "AFK is noticed")
+	W.afk = SECRET; Advance(30)
+	ok(s.afk ~= nil, "and stays while the game keeps the answer to itself")
+	W.afk = false; Advance(1)
+	eq(s.afk, nil, "until it says otherwise")
+	rawset(_G, "issecretvalue", nil)
+	NoErrors("no error from a secret AFK flag")
+end
+
+do  -- a window that never says it was closed must not keep the ledger shut
+	local MAIL, BANK, MERCHANT, AUCTION = 17, 8, 5, 21
+	rawset(_G, "Enum", { PlayerInteractionType = { Merchant = MERCHANT, Banker = BANK, MailInfo = MAIL, Auctioneer = AUCTION } })
+	rawset(_G, "C_PlayerInteractionManager", { IsInteractingWithNpcOfType = function(kind) return W.at == kind end })
+	Reset(); Shields()
+	Login()
+	Combat(true); Combat(false); Advance(10)
+	local s = AoEFarmCharDB.session
+	local function Coins(n) W.money = W.money + n; Fire("PLAYER_MONEY"); Advance(0.3) end
+	W.at = MAIL; Fire("MAIL_SHOW")
+	Coins(50000); Advance(5); Coins(50000)
+	eq(s.coin, 0, "money from the mailbox is no loot, however long it is open")
+	W.at = nil; Advance(1)                              -- walked away: this client sends no MAIL_CLOSED
+	Coins(30000)
+	eq(s.coin, 0, "nor right after walking away")
+	Advance(3); Coins(700)
+	eq(s.coin, 700, "but then loot counts again, without the closing event")
+	Put(0, 3, 206, 20); Fire("BAG_UPDATE_DELAYED"); Advance(0.3)
+	eq(s.items[206], 20, "items as well")
+	eq(AoEFarmDB.diag.windows["MAIL_SHOW asked"], 1, "and it is noted that the mailbox closed without saying so")
+	W.at = BANK; Fire("BANKFRAME_OPENED"); Advance(0.3)
+	W.at = nil; Fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", BANK)
+	eq(AoEFarmDB.diag.windows["BANKFRAME_OPENED hidden"], 1, "the game's word that the bank was left closes it")
+	Advance(3); Coins(300)
+	eq(s.coin, 1000, "and loot counts after it")
+	W.at = nil; Fire("MERCHANT_SHOW"); Advance(30)     -- a merchant the game does not call one
+	Coins(8000)
+	eq(s.coin, 1000, "a merchant window is believed until it closes: selling is never loot")
+	Fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", MAIL); Coins(8000)
+	eq(s.coin, 1000, "another window's end does not close it")
+	Fire("MERCHANT_CLOSED"); Advance(3); Coins(50)
+	eq(s.coin, 1050, "after it closed loot counts")
+	eq(AoEFarmDB.diag.windows["MERCHANT_SHOW closed"], 1, "a window closed by its own event is noted as that")
+	Fire("AUCTION_HOUSE_SHOW"); Advance(1)
+	Fire("PLAYER_ENTERING_WORLD", false, false); Advance(6); Coins(25)
+	eq(s.coin, 1075, "no window survives a loading screen")
+	rawset(_G, "issecretvalue", function(v) return v == "secret" end)
+	W.at = MAIL; Fire("MAIL_SHOW"); Advance(1)
+	local real = C_PlayerInteractionManager.IsInteractingWithNpcOfType
+	C_PlayerInteractionManager.IsInteractingWithNpcOfType = function() return "secret" end
+	Advance(10); Coins(4000)
+	eq(s.coin, 1075, "an answer the game keeps to itself leaves the mailbox open")
+	C_PlayerInteractionManager.IsInteractingWithNpcOfType = real
+	W.at = nil; Advance(4); Coins(5)
+	eq(s.coin, 1080, "and a plain no closes it")
+	rawset(_G, "issecretvalue", nil); rawset(_G, "Enum", nil); rawset(_G, "C_PlayerInteractionManager", nil)
+	NoErrors("no error around windows that close without a word")
 end
 
 do  -- dungeon runs: five an hour, and what each brought

@@ -8,7 +8,7 @@ What it does:
     is put on - by itself (can be switched off), or with a swap key picked in the window. In a
     fight, where the game may refuse an addon, the player's own key press does it.
   * Bag tile: free bag slots. Gold tile: gold per hour from a ledger of what was looted,
-    repair bills taken off, the clock standing while AFK.
+    repair bills taken off, and a clock that can stand while AFK.
   * Dungeon runs: how many of the five an hour are used, and what each run brought.
   * One warning line: swap or repair the shield, weapon nearly broken, bags full, not attacking.
   * Bag marks: the cheapest stacks in the bags carry their vendor value, what a vendor pays
@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.7"
+local VERSION = "1.2.8"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -64,7 +64,7 @@ local DEFAULTS = {
 	sound = true,         -- a sound with a new shield warning
 	showReset = true,     -- a "Reset dungeon" button for a minute after leaving one
 	netRepair = true,     -- repair bills come off the gold per hour
-	pauseAFK = true,      -- the session clock stands while AFK, and stood while logged out
+	pauseAFK = false,     -- on: the session clock stands while AFK, and stood while logged out
 	countRuns = true,     -- count dungeon runs against the five an hour
 	runGold = true,       -- say what a dungeon run brought
 	sellJunk = false,     -- sell grey items when a merchant window opens
@@ -350,7 +350,9 @@ end
 function Loot.Afk()                 -- with every tick: does the clock stand?
 	local s = cdb.session
 	if not (s and s.coin) then return end
-	local afk = db.pauseAFK and not inCombat and UnitIsAFK and UnitIsAFK("player") and true or false
+	local away = not inCombat and UnitIsAFK and UnitIsAFK("player")
+	if issecretvalue and issecretvalue(away) then return end    -- the game keeps it to itself at times: leave the clock as it is
+	local afk = db.pauseAFK and away and true or false
 	if afk and not s.afk then
 		s.afk = time()
 	elseif s.afk and not afk then
@@ -3123,6 +3125,7 @@ end
 local function Tick()
 	if not db then return end
 	if cdb.session then cdb.session.seen = time() end
+	Loot.StillOpen()
 	Loot.Afk()
 	if Loot.open.MERCHANT_SHOW then Loot.Repair() end
 	Sample()
@@ -3148,12 +3151,16 @@ function events.PLAYER_LOGIN()
 	if (tonumber(db.v) or 1) < 2 then      -- the earlier change between fights used to be on from the start
 		db.freshBetween = false
 	end
-	db.v = 2
+	if (tonumber(db.v) or 1) < 3 then      -- so did the clock that stands while AFK: waiting is part of the hour
+		db.pauseAFK = false
+	end
+	db.v = 3
 	if type(db.keep) ~= "table" then db.keep = {} end
 	if type(INSTANCE_RESET_SUCCESS) == "string" then      -- "%s has been reset.", as a pattern
 		Loot.resetText = "^" .. INSTANCE_RESET_SUCCESS:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d%%%$s", ".+"):gsub("%%s", ".+") .. "$"
 	end
 	local d = Diag()
+	if d.version ~= VERSION then d.errors = nil end        -- those were another version's
 	d.version = VERSION
 	local build = GetBuildInfo and table.concat({ GetBuildInfo() }, " ", 1, 2) or nil
 	swap.Retest(d.build, build)
@@ -3199,12 +3206,65 @@ events.CHAT_MSG_SYSTEM = function(text)     -- "<dungeon> has been reset.": the 
 	local fine, hit = pcall(string.find, text, Loot.resetText)
 	if fine and hit then Loot.WasReset() end
 end
+-- A window that is open keeps the ledger shut, so it must never stay noted as open by mistake.
+-- The mailbox and the bank do not say that they were closed on every client (MAIL_CLOSED and
+-- BANKFRAME_CLOSED stay away on newer ones). So there are three more ways out: the game's word
+-- that an interaction ended, asking it with every tick whether the mailbox or the bank is still
+-- in use, and a loading screen, which none of these windows survives.
+Loot.KINDS = { MERCHANT_SHOW = { "Merchant" }, MAIL_SHOW = { "MailInfo" }, AUCTION_HOUSE_SHOW = { "Auctioneer" },
+	BANKFRAME_OPENED = { "Banker", "CharacterBanker", "AccountBanker" } }
+
+function Loot.Closed(show, how)     -- that window is shut: what comes in counts again, after a moment
+	if how and not Loot.open[show] then return end
+	local n = Note("windows")           -- which word closed it, counted: to be read later
+	how = how or "closed"
+	n[show .. " " .. how] = (n[show .. " " .. how] or 0) + 1
+	Loot.open[show] = nil
+	if show == "MERCHANT_SHOW" then Loot.bill = nil end
+	Loot.quietUntil = max(Loot.quietUntil, GetTime() + 2)
+	ScanSoon()
+end
+
+function Loot.StillOpen()           -- with every tick: are the mailbox and the bank still in use?
+	local at = C_PlayerInteractionManager and C_PlayerInteractionManager.IsInteractingWithNpcOfType
+	local kinds = Enum and Enum.PlayerInteractionType
+	if not (at and kinds) then return end
+	for _, show in ipairs({ "MAIL_SHOW", "BANKFRAME_OPENED" }) do
+		local since = Loot.open[show]
+		if since and GetTime() - since >= 1 then
+			local asked, still = false, false
+			for _, name in ipairs(Loot.KINDS[show]) do
+				if kinds[name] then
+					local fine, answer = pcall(at, kinds[name])
+					if fine and not (issecretvalue and issecretvalue(answer)) then
+						asked = true
+						if answer then still = true end
+					else
+						still = true            -- no answer is no reason to open the ledger
+					end
+				end
+			end
+			if asked and not still then Loot.Closed(show, "asked") end
+		end
+	end
+end
+
+events.PLAYER_INTERACTION_MANAGER_FRAME_HIDE = function(kind)
+	local kinds = Enum and Enum.PlayerInteractionType
+	if not kinds or kind == nil or (issecretvalue and issecretvalue(kind)) then return end
+	for show, names in pairs(Loot.KINDS) do
+		for _, name in ipairs(names) do
+			if kinds[name] == kind then Loot.Closed(show, "hidden") end
+		end
+	end
+end
+
 do
 	for show, closed in pairs({ MERCHANT_SHOW = "MERCHANT_CLOSED", MAIL_SHOW = "MAIL_CLOSED", BANKFRAME_OPENED = "BANKFRAME_CLOSED",
 		TRADE_SHOW = "TRADE_CLOSED", AUCTION_HOUSE_SHOW = "AUCTION_HOUSE_CLOSED" }) do
 		events[show] = function()
 			FullScan()                          -- what was looted up to now still counts
-			Loot.open[show] = true
+			Loot.open[show] = GetTime()         -- since when
 			if show == "MERCHANT_SHOW" then
 				Loot.bill = nil
 				Loot.Repair()                   -- the repair bill as it stands
@@ -3212,15 +3272,11 @@ do
 				if db.enabled and db.sellJunk then Loot.SellJunk(true) end
 			end
 		end
-		events[closed] = function()
-			Loot.open[show] = nil
-			if show == "MERCHANT_SHOW" then Loot.bill = nil end
-			Loot.quietUntil = max(Loot.quietUntil, GetTime() + 2)
-			ScanSoon()
-		end
+		events[closed] = function() Loot.Closed(show) end
 	end
 end
 events.PLAYER_ENTERING_WORLD = function()
+	for show in pairs(Loot.open) do Loot.Closed(show, "loading screen") end
 	Loot.quietUntil = max(Loot.quietUntil, GetTime() + 5)   -- bags that fill in after a loading screen are no loot
 	TrackDungeon()
 end
