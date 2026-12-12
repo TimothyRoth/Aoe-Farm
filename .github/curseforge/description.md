@@ -21,6 +21,7 @@ Type `/aoe` for the window. Every part has its own switch, and the whole addon h
 - **Dungeon runs.** The five runs an hour are counted, with the time until the next one is free.
 - **One warning line**, only when something needs you: `SWAP SHIELD`, `LAST SHIELD - REPAIR`, `WEAPON NEARLY BROKEN`, `NOT ATTACKING`, `BAGS FULL`.
 - **Bag marks.** The cheapest stacks carry their vendor value, so you know what to throw away when the bags are full; items a vendor pays nothing for carry a `0`. Look and colour are yours to choose. A keep list leaves out what you collect.
+- **Destroying from the bags.** Point at an item and a small x shows: click it, it asks, click again and the stack is gone - no dragging, no typing. And when the game's own question wants `DELETE` typed, the word is filled in for you.
 - **Selling junk** at a merchant with one click, or by itself if you switch that on.
 - **A word when a newer version is out**, heard from guild and group members who already have it.
 

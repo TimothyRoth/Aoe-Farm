@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.10"
+local VERSION = "1.2.11"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -57,6 +57,8 @@ local DEFAULTS = {
 	markZero = true,        -- mark what a vendor pays nothing for
 	zeroStyle = "glow",
 	zeroColor = "blue",
+	destroyX = true,        -- an x on the bag item under the mouse: a click asks, a second one destroys the stack
+	fillDelete = true,      -- fill in the word the game wants typed before a rare item is destroyed
 	warnShield = true,    -- "SWAP SHIELD", "LAST SHIELD - REPAIR", "SHIELD BROKEN - REPAIR"
 	warnWeapon = true,    -- "WEAPON NEARLY BROKEN"
 	warnBags = true,      -- "BAGS FULL"
@@ -1953,6 +1955,7 @@ local function MarkButton(button)
 end
 
 MarkBags = function()
+	MARK.Watch()
 	for _, m in pairs(marks) do m:Hide() end
 	if not (db and db.enabled and (db.markCheap or db.markZero)) then return end
 	for k in pairs(markAt) do markAt[k] = nil end
@@ -1995,6 +1998,230 @@ local function HookBags()
 	if EventRegistry and EventRegistry.RegisterCallback then
 		pcall(EventRegistry.RegisterCallback, EventRegistry, "ContainerFrame.OpenBag", MarkSoon, root)
 	end
+	-- the game's own question before a rare item is destroyed: after it has opened, the word goes in
+	if type(StaticPopup_Show) == "function" then
+		pcall(hooksecurefunc, "StaticPopup_Show", function(which) Safe(MARK.Fill, which) end)
+	end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Destroying from the bags. Two helpers, each with its own switch:
+--  * The bag item under the mouse gets a small x in its corner. A click on it asks, a second
+--    click on it destroys the stack: nothing to drag out of the bag, nothing to type. The x is
+--    one frame of our own that goes where the mouse is; which button the mouse is on is asked
+--    from the game a few times a second, so no bag button is hooked or written to.
+--  * When the game's own question wants DELETE typed, the word is filled in.
+-- DeleteCursorItem() works only inside a click or key press of the player (HasRestrictions in
+-- the API documentation), so the stack is destroyed in the x's own click and nowhere else. Not
+-- in a fight: there the game lets no addon pick an item up.
+-- ---------------------------------------------------------------------------------------------
+
+MARK.ARM, MARK.GAP = 6, 0.4    -- seconds the question stays open; a second click faster than this is a double click, no answer
+
+function MARK.InBags(frame)         -- one of the bag windows?
+	if frame == _G.EUI_MainBagFrame or frame == _G.EUI_ReagentBagFrame or frame == _G.ContainerFrameCombinedBags then return true end
+	for i = 1, 13 do
+		if frame == _G["ContainerFrame" .. i] then return true end
+	end
+	return false
+end
+
+-- The stack a button stands for - only for an item button of a bag window (the character's, a
+-- merchant's and the bank's buttons are item buttons as well), and only for what may go: not a
+-- locked stack, nothing from the keep list.
+function MARK.Stack(button)
+	if button.IsForbidden and button:IsForbidden() then return nil end
+	if not (button.IsObjectType and (button:IsObjectType("ItemButton") or (button.GetBagID and button:IsObjectType("Button")))) then return nil end
+	local up, inBags = button, false
+	for _ = 1, 8 do
+		up = up.GetParent and up:GetParent()
+		if not up or (up.IsForbidden and up:IsForbidden()) then break end
+		if MARK.InBags(up) then inBags = true; break end
+	end
+	if not inBags then return nil end
+	local parent = button:GetParent()
+	local bag = Plain((button.GetBagID and button:GetBagID()) or (parent and parent:GetID()))
+	local slot = Plain(button:GetID())
+	if not (bag and slot and bag >= 0 and bag <= LAST_BAG and slot >= 1) then return nil end
+	local info = C.GetContainerItemInfo(bag, slot)
+	local id = info and info.itemID
+	if not id or info.isLocked or db.keep[id] then return nil end
+	return { button = button, bag = bag, slot = slot, id = id, count = info.stackCount or 1, link = info.hyperlink }
+end
+
+do
+	local x = CreateFrame("Button", nil, UIParent)
+	x:SetSize(13, 13)
+	x:Hide()
+	local back = x:CreateTexture(nil, "BACKGROUND")
+	back:SetAllPoints(x)
+	local cross = Text(x, 11)
+	cross:SetPoint("CENTER", 0, 0)
+	cross:SetText("x")
+	-- the question: not a child of the x, or a scrolling bag window would cut it off
+	local ask = CreateFrame("Frame", nil, UIParent)
+	ask:SetFrameStrata("TOOLTIP")
+	ask:SetClampedToScreen(true)
+	ask:SetPoint("BOTTOMRIGHT", x, "TOPRIGHT", 0, 4)
+	ask:Hide()
+	local rim = ask:CreateTexture(nil, "BACKGROUND", nil, -1)
+	rim:SetPoint("TOPLEFT", -1, 1)
+	rim:SetPoint("BOTTOMRIGHT", 1, -1)
+	local pane = ask:CreateTexture(nil, "BACKGROUND")
+	pane:SetAllPoints(ask)
+	pane:SetColorTexture(0.05, 0.055, 0.075, 1)
+	local words = Text(ask, 11)
+	words:SetPoint("TOPLEFT", 7, -6)
+	words:SetJustifyH("LEFT")
+	words:SetSpacing(3)
+	MARK.x, MARK.ask, MARK.words = x, ask, words
+
+	function MARK.Name(t)
+		return (t.link or ("item " .. t.id)) .. (t.count > 1 and (" x" .. t.count) or "")
+	end
+
+	function MARK.Say()                 -- the x and its question, as things stand
+		local t = MARK.at
+		if not t then return end
+		if MARK.armed then
+			back:SetColorTexture(1, 0.12, 0.08, 1)
+			rim:SetColorTexture(1, 0.15, 0.1, 1)
+			words:SetText("Destroy " .. MARK.Name(t) .. "?\n|cffff4026Click the x again and it is gone for good.|r\n|cff8c94a3Move the mouse away to keep it.|r")
+		else
+			back:SetColorTexture(0.5, 0.07, 0.05, 0.92)
+			rim:SetColorTexture(0, 0, 0, 1)
+			words:SetText("Destroy " .. MARK.Name(t) .. "\n|cff8c94a3Click the x: it asks first.|r")
+		end
+		ask:SetSize((Plain(words:GetStringWidth()) or 200) + 14, (Plain(words:GetStringHeight()) or 30) + 12)
+		ask:SetShown((MARK.armed or MARK.over) and true or false)
+	end
+
+	function MARK.Off()                 -- no x, no question
+		if not MARK.at then return end
+		MARK.at, MARK.armed, MARK.over = nil, nil, nil
+		ask:Hide()
+		x:Hide()
+		x:SetParent(UIParent)
+	end
+
+	function MARK.Hover()               -- a few times a second: is the mouse on an item in the bags?
+		if not (db and db.enabled and db.destroyX) or InCombatLockdown() or CursorBusy() then return MARK.Off() end
+		local foci = GetMouseFoci and GetMouseFoci()
+		local focus = foci and foci[1] or nil
+		if not GetMouseFoci and GetMouseFocus then focus = GetMouseFocus() end
+		local at = MARK.at
+		local late = at and MARK.armed and GetTime() - MARK.armed > MARK.ARM
+		if late then MARK.armed = nil end           -- no answer: the question is withdrawn
+		local t
+		if focus == x then                          -- on the x itself: it stays, as long as the stack under it does
+			t = at and MARK.Stack(at.button)
+		elseif focus then
+			t = MARK.Stack(focus)
+		end
+		if not t then return MARK.Off() end
+		if at and at.button == t.button and at.bag == t.bag and at.slot == t.slot and at.id == t.id and at.count == t.count then
+			if late then MARK.Say() end
+			return
+		end
+		MARK.at, MARK.armed = t, nil                -- another stack: the x goes there, and nothing is asked yet
+		x:SetParent(t.button)
+		x:ClearAllPoints()
+		x:SetPoint("TOPRIGHT", t.button, "TOPRIGHT", 0, 0)
+		x:SetFrameLevel((Plain(t.button:GetFrameLevel()) or 1) + 8)
+		x:Show()
+		MARK.Say()
+		local d = Note("destroy")
+		d.shown = (d.shown or 0) + 1                -- for the author: the x found a bag button
+	end
+
+	function MARK.Click()               -- the first click asks, the second is the answer
+		local t = MARK.at
+		if not t then return end
+		local now = GetTime()
+		if not MARK.armed then
+			local d = Note("destroy")
+			d.asked = (d.asked or 0) + 1
+			MARK.armed = now
+			return MARK.Say()
+		end
+		if now - MARK.armed < MARK.GAP then return end
+		MARK.Off()
+		MARK.Destroy(t)
+	end
+
+	x:RegisterForClicks("LeftButtonUp")
+	x:SetScript("OnClick", function() Safe(MARK.Click) end)
+	x:SetScript("OnEnter", function() MARK.over = true; Safe(MARK.Say) end)
+	x:SetScript("OnLeave", function() MARK.over = nil; Safe(MARK.Say) end)
+	x:SetScript("OnHide", function() ask:Hide() end)
+
+	local watch, since = CreateFrame("Frame"), 0
+	MARK.watch = watch
+	watch:Hide()
+	watch:SetScript("OnUpdate", function(_, elapsed)
+		since = since + (Plain(elapsed) or 0.05)
+		if since < 0.05 then return end
+		since = 0
+		Safe(MARK.Hover)
+	end)
+	function MARK.Watch()               -- the mouse is only followed while the switch is on
+		local on = db and db.enabled and db.destroyX and true or false
+		watch:SetShown(on)
+		if not on then MARK.Off() end
+	end
+end
+
+-- Inside the player's second click on the x, and only there.
+function MARK.Destroy(t)
+	local d, name = Note("destroy"), MARK.Name(t)
+	local function No(why)
+		MARK.tried = nil
+		d.failed, d.why = (d.failed or 0) + 1, why
+		Print("did not destroy " .. name .. ": " .. why .. ".")
+	end
+	if InCombatLockdown() then return No("not in a fight - there the game lets only you move an item") end
+	if CursorBusy() then return No("your cursor holds something") end
+	local info = C.GetContainerItemInfo(t.bag, t.slot)
+	if not info or info.itemID ~= t.id or (info.stackCount or 1) ~= t.count or info.isLocked or db.keep[t.id] then
+		return No("that bag slot has changed")
+	end
+	MARK.tried = GetTime()
+	C.PickupContainerItem(t.bag, t.slot)
+	local kind, id = GetCursorInfo()
+	if not (kind == "item" and id == t.id) then
+		if kind ~= nil then ClearCursor() end       -- whatever came up goes back
+		return No("the game did not let it be picked up")
+	end
+	DeleteCursorItem()
+	if GetCursorInfo() ~= nil then                  -- still in the hand: back to its place
+		ClearCursor()
+		return No("the game refused")
+	end
+	C_Timer.After(0.5, function()
+		Safe(function()
+			local now = C.GetContainerItemInfo(t.bag, t.slot)
+			if now and now.itemID == t.id and (now.stackCount or 1) == t.count then return No("the game refused") end
+			MARK.tried = nil
+			d.ok = (d.ok or 0) + 1
+			Print("destroyed " .. name .. ".")
+		end)
+	end)
+end
+
+-- The game asks for a typed word before a rare or better item is destroyed. Once that question
+-- is open, the word is put in; the click on Yes (or the Enter key) stays the player's.
+function MARK.Fill(which)
+	if not (db and db.enabled and db.fillDelete) then return end
+	if which ~= "DELETE_GOOD_ITEM" and which ~= "DELETE_GOOD_QUEST_ITEM" then return end
+	local word = DELETE_ITEM_CONFIRM_STRING
+	local dialog = type(StaticPopup_FindVisible) == "function" and StaticPopup_FindVisible(which)
+	if type(word) ~= "string" or not dialog or (dialog.IsForbidden and dialog:IsForbidden()) then return end
+	local box = dialog.editBox or (dialog.GetEditBox and dialog:GetEditBox())
+		or (dialog.GetName and dialog:GetName() and _G[dialog:GetName() .. "EditBox"])
+	if not (box and box.SetText) then return end
+	box:SetText(word)
+	local d = Note("destroy")
+	d.filled = (d.filled or 0) + 1
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -2485,10 +2712,10 @@ local function Rescan()            -- settings that change what a scan returns
 	MarkSoon()
 end
 
-function Loot.Keep(id, on)          -- the keep list: never marked, never sold as junk
+function Loot.Keep(id, on)          -- the keep list: never marked, never sold as junk, never under the x
 	db.keep[id] = on and true or nil
 	local name, link = GetItemInfo(id)
-	Print((link or name or ("item " .. id)) .. (on and " is on the keep list: never marked, never sold as junk."
+	Print((link or name or ("item " .. id)) .. (on and " is on the keep list: never marked, never sold as junk, no x to destroy it."
 		or " is off the keep list."))
 	Rescan()
 	RefreshWindow()
@@ -2868,11 +3095,24 @@ local function BuildWindow()
 	At(Choice(bags, "Look", "zeroStyle", MARK.styles, MarkSoon, COL_W), bags, L, 5).needs = "markZero"
 	At(Choice(bags, "Colour", "zeroColor", MARK.zeroColors, MarkSoon, COL_W), bags, R, 5).needs = "markZero"
 
+	local toss = Card(bagsPage, "DESTROYING ITEMS")
+	toss:SetPoint("TOPLEFT", bags, "BOTTOMLEFT", 0, -8)
+	toss:SetHeight(28 + 2 * 24 + 40)
+	At(Toggle(toss, "Destroy from the bags: an x on the item you point at", "destroyX", MarkSoon, INNER - 20), toss, L, 1)
+	At(Toggle(toss, "Fill in DELETE when the game wants it typed", "fillDelete", nil, INNER - 20), toss, L, 2)
+	local tossNote = WText(toss, 11, 0.55, 0.58, 0.64)
+	tossNote:SetWidth(INNER - 20)
+	tossNote:SetJustifyH("LEFT")
+	tossNote:SetJustifyV("TOP")
+	tossNote:SetSpacing(3)
+	tossNote:SetPoint("TOPLEFT", toss, "TOPLEFT", L, -28 - 2 * 24 - 4)
+	tossNote:SetText("Click the x and it asks; click it again and the stack is gone for good. Never on what is on the keep list, never in a fight.")
+
 	local keep = Card(bagsPage, "KEEP LIST")
-	keep:SetPoint("TOPLEFT", bags, "BOTTOMLEFT", 0, -8)
+	keep:SetPoint("TOPLEFT", toss, "BOTTOMLEFT", 0, -8)
 	local keepLabel = WText(keep, 12)
 	keepLabel:SetPoint("TOPLEFT", L, -32)
-	keepLabel:SetText("Never marked, never sold as junk")
+	keepLabel:SetText("Never marked, sold or destroyed")
 	local function Dropped()                       -- an item from the bags, dropped on the box
 		local kind, id = GetCursorInfo()
 		if kind ~= "item" or not id then return Print("pick an item up from your bags and drop it on this box.") end
@@ -2917,7 +3157,7 @@ local function BuildWindow()
 	f.junkNote:SetPoint("TOPLEFT", merchant, "TOPLEFT", L, -28 - 24 - 5)
 	local sell = FlatButton(merchant, "Sell junk now", 110, function() Loot.SellJunk() end)
 	sell:SetPoint("TOPRIGHT", merchant, "TOPRIGHT", -10, -28 - 24 - 1)
-	f.bagsHeight = bags:GetHeight() + merchant:GetHeight() + 2 * 8
+	f.bagsHeight = bags:GetHeight() + toss:GetHeight() + merchant:GetHeight() + 3 * 8
 
 	local session = Card(settings, "SESSION AND DUNGEON RUNS")
 	session:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -8)
@@ -3571,6 +3811,10 @@ local function OnBlocked(addon, func)
 	if addon ~= ADDON then return end
 	local d, now = Diag(), GetTime()
 	func = tostring(func)
+	if MARK.tried and now - MARK.tried <= 1.5 then                    -- from the click on the x just now: only noted
+		Note("destroy").blocked = func
+		return
+	end
 	swap.Refused("addon action blocked: " .. func)
 	if now - stage.last <= 1.5 and stage.last >= swap.last then       -- from laying a shield ready
 		Note("stage").blocked = func
@@ -3677,4 +3921,4 @@ end
 -- For the tests.
 AoEFarm = { S = S, swap = swap, stage = stage, Wanted = Wanted, Staged = Staged, Launch = function() return launch end,
 	Money = Money, Rate = Rate, RecentRate = RecentRate, PullWear = PullWear, AlertText = AlertText, BindSwapKey = BindSwapKey,
-	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, ResetState = reset, AlertBox = alert.box, LootLines = Loot.Lines, Loot = Loot, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }
+	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, ResetState = reset, AlertBox = alert.box, LootLines = Loot.Lines, Loot = Loot, MARK = MARK, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }

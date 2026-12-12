@@ -75,9 +75,14 @@ The shield warnings come with a sound (it has its own switch).
 - **The cheapest stacks** carry their vendor value in the corner (`39c`, `2s`) - what it costs you to throw that stack away when the bags are full. By default a frame, red for the cheapest, then orange, then yellow. Counted by the vendor price of the whole stack. How many are marked (1 to 8, 3 by default) is yours to set; the same number is listed on the Overview. Left out on purpose: shields, soulbound gear, consumables, bags, reagents, ammunition, quest items and keys.
 - **What has no vendor price** carries a `0`, by default with a blue glow: a vendor pays nothing for it. That does not make it worthless - a lockbox or a token has no vendor price either - it only tells you that selling is not what it is for. Quest items, keys, the hearthstone and soulbound gear are left alone.
 
-**Keep list.** What you put on it is never marked and never sold as junk - cloth you keep for bandages, an item you collect. Three ways to put an item on it: click its row under *Cheapest in the bags* on the Overview, drop it from your bags on the box on the *Bags* tab, or type `/aoe keep` and shift-click the item. The *Bags* tab lists what is kept; a click on an entry takes it off again. The list is shared by your characters.
+**Keep list.** What you put on it is never marked, never sold as junk and gets no x to destroy it - cloth you keep for bandages, an item you collect. Three ways to put an item on it: click its row under *Cheapest in the bags* on the Overview, drop it from your bags on the box on the *Bags* tab, or type `/aoe keep` and shift-click the item. The *Bags* tab lists what is kept; a click on an entry takes it off again. The list is shared by your characters.
 
 **Selling junk.** *Sell junk now* on the *Bags* tab (or `/aoe sell`) sells every grey item a merchant pays for, while a merchant window is open; chat says how many stacks and for how much. With *Sell junk when a merchant window opens* switched on (it is off to begin with) that happens by itself. Never sold: anything that is not grey, anything bound to you, anything on the keep list. Nothing is sold in a fight.
+
+**Destroying from the bags.** Two helpers for throwing things away, each with its own switch on the *Bags* tab, both on to begin with:
+
+- **An x on the item you point at.** Move the mouse onto an item in your bags and a small red x shows in its top right corner. Click the x and it asks (`Destroy [item] x20?`); click it again and the stack is gone - nothing to drag out of the bag, nothing to type, also for the rare items the game wants `DELETE` typed for. Moving the mouse to another item or away, or waiting a few seconds, withdraws the question, and a double click is not taken as an answer. Chat says what was destroyed. No x shows on what is on the keep list, on a locked stack, while your cursor holds something, or in a fight - there the game lets no addon pick an item up, so drag the item out of the bag yourself. A destroyed stack cannot be brought back.
+- **DELETE filled in.** When you destroy a rare or better item the game's own way, its question wants the word `DELETE` typed. AoE Farm types it for you; you still click *Yes* or press Enter.
 
 Works with EllesmereUI Bags and the standard bags.
 
@@ -89,7 +94,7 @@ Everything a chat command does is also a button or switch in the window; the com
   - *Overview*: gold per hour (whole session and last 10 minutes), looted, time, the dungeon runs of the hour, every shield with its durability bar, the cheapest stacks.
   - *Loot*: how much of the gold per hour is raw gold and how much is loot at vendor price, what repairs took, what the dungeon runs brought, and what you looted this session with count and value, most valuable first (the mouse wheel scrolls the list; a click on the coin tile opens this page).
   - *Shield swap*: when to swap, the swap key, the macros.
-  - *Bags*: the bag marks, the keep list, selling junk.
+  - *Bags*: the bag marks, destroying from the bags, the keep list, selling junk.
   - *Settings*: tiles, session and dungeon runs, warnings and the rest.
 
 <table>
@@ -156,7 +161,7 @@ So the word spreads from player to player: you hear of a new version once someon
 
 ## Other addons
 
-AoE Farm keeps to itself. It changes no setting of another addon and none of the game on its own, replaces no function, and adds only names of its own (a test checks that). On the bags it only draws: the marks are its own frames laid over the bag buttons of EllesmereUI Bags or the standard bags, which it neither moves nor writes to.
+AoE Farm keeps to itself. It changes no setting of another addon and none of the game on its own, replaces no function, and adds only names of its own (a test checks that). On the bags it only draws: the marks and the x are its own frames laid over the bag buttons of EllesmereUI Bags or the standard bags, which it neither moves nor writes to.
 
 What it does to your character and account, and when:
 
@@ -166,6 +171,8 @@ What it does to your character and account, and when:
 - it makes a macro when **you** click *Make macro*;
 - it resets your dungeons when **you** click `RESET DUNGEON`;
 - it sells grey items at a merchant when **you** click *Sell junk now*, or by itself once you switched that on;
+- it destroys a stack in your bags when **you** click its x and then click it again - never by itself, never in a fight;
+- it types `DELETE` into the game's question when you destroy a rare item (a switch; the *Yes* stays yours);
 - it sends its version number to the AoE Farm of your guild and group, unseen (see *A newer version*; it has its own switch);
 - an item you drop on the keep list's box goes straight back to its place in your bags;
 - in a fight, your swap key or ability macro closes an open merchant window if the press would otherwise sell an item.

@@ -42,6 +42,7 @@ local function Reset()
 		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
 		inside = false, resets = 0, grouped = false, leader = false,
 		merchant = false, afk = false, repairCost = 0, sold = {}, map = 189,
+		deleted = {}, noDelete = false, focus = nil, popup = nil,
 	}
 end
 Reset()
@@ -95,6 +96,7 @@ function Widget:IsVisible()
 	return true
 end
 function Widget:GetParent() return self.parent or nil end
+function Widget:SetParent(p) self.parent = p or false end
 function Widget:GetChildren() return unpack(self.kids) end
 function Widget:GetFrameLevel() return 1 end
 function Widget:SetID(id) self.id = id end
@@ -137,7 +139,12 @@ function SecureCmdOptionParse(text)  -- "[worn:Shields] 1" and "[noworn:Shields]
 	return nil
 end
 function GetItemSpell(id) return id == 202 and "Drink" or nil end
-function hooksecurefunc() end
+local HOOKS = {}                       -- post-hooks on the game's own functions, by name
+function hooksecurefunc(what, fn) if type(what) == "string" then HOOKS[what] = fn end end
+function StaticPopup_Show() end        -- the game's question windows: only the one that is open matters here
+function StaticPopup_FindVisible(which) return W.popup and W.popup.which == which and W.popup or nil end
+DELETE_ITEM_CONFIRM_STRING = "DELETE"
+function GetMouseFoci() return { W.focus } end
 UISpecialFrames = {}
 SlashCmdList = {}
 STANDARD_TEXT_FONT = "font"
@@ -251,6 +258,14 @@ function EquipCursorItem(slot)
 	DoEquip(c.bag, c.slot)
 end
 function ClearCursor() W.cursor = nil end
+function DeleteCursorItem()            -- what is in the hand is destroyed - unless this game refuses
+	if not W.cursor or W.noDelete then return end
+	local c = W.cursor
+	W.cursor = nil
+	W.deleted[#W.deleted + 1] = W.bags[c.bag].items[c.slot].id
+	W.bags[c.bag].items[c.slot] = nil
+	Fire("BAG_UPDATE", c.bag); Fire("BAG_UPDATE_DELAYED")
+end
 function GetCursorInfo()
 	if not W.cursor then return nil end
 	local it = W.bags[W.cursor.bag].items[W.cursor.slot]
@@ -1671,6 +1686,141 @@ do  -- selling junk
 	ok(AoEFarmWindow.junkNote.text:find("1 junk stack in the bags"), "the Bags page says how much junk there is  (" .. tostring(AoEFarmWindow.junkNote.text) .. ")")
 	SlashCmdList.AOEFARM("")
 	NoErrors("no error around selling junk")
+end
+
+do  -- destroying from the bags: an x on the item under the mouse, and the typed word filled in
+	Reset(); Shields(); Put(0, 3, 200, 3); Put(0, 4, 201, 1); Put(1, 2, 206, 20)
+	EUI_MainBagFrame = nil
+	Login()
+	local A, M = AoEFarm, AoEFarm.MARK
+	local bagFrame = NewWidget("Frame", "EUI_MainBagFrame", UIParent)
+	local child = NewWidget("Frame", nil, NewWidget("ScrollFrame", nil, bagFrame))   -- nested as in EllesmereUIBags
+	local function Button(bag, slot, under)
+		local holder = NewWidget("Frame", nil, under or child); holder.id = bag
+		local b = NewWidget("ItemButton", nil, holder); b.id = slot
+		return b
+	end
+	local linen, fang, cloth, empty = Button(0, 3), Button(0, 4), Button(1, 2), Button(0, 8)
+	local function Look(at) W.focus = at; M.watch.scripts.OnUpdate(M.watch, 0.1) end    -- the mouse goes there
+	local function ClickX() M.x.scripts.OnClick(M.x, "LeftButton") end
+	ok(M.watch.shown, "the mouse is followed while the switch is on")
+	ok(AoEFarmDB.destroyX and AoEFarmDB.fillDelete, "both helpers are on to begin with")
+	Look(linen)
+	ok(M.x.shown and M.x.parent == linen, "the bag item under the mouse gets an x")
+	ok(not M.ask.shown, "nothing is said or asked yet")
+	Look(M.x); M.x.scripts.OnEnter(M.x)
+	ok(M.x.shown and M.x.parent == linen, "the x stays while the mouse is on it")
+	ok(M.ask.shown and M.words.text:find("Destroy %[Linen Cloth%]#200 x3") and M.words.text:find("it asks first", 1, true), "and says what a click does")
+	ClickX()
+	ok(W.bags[0].items[3], "the first click only asks")
+	ok(M.words.text:find("Destroy %[Linen Cloth%]#200 x3%?") and M.words.text:find("Click the x again", 1, true), "for that stack, and says how to answer")
+	eq(W.pickups or 0, 0, "nothing was picked up for the question")
+	ClickX()
+	ok(W.bags[0].items[3], "a double click is no answer")
+	Advance(1); Look(M.x)
+	ClickX()
+	eq(W.bags[0].items[3], nil, "the second click destroys the stack")
+	eq(W.deleted[1], 200, "that one and no other")
+	eq(#W.deleted, 1, "one stack")
+	eq(W.cursor, nil, "nothing is left in the hand")
+	Advance(1)
+	ok(Chat("destroyed %[Linen Cloth%]#200 x3"), "chat says what went")
+	ok(not M.x.shown and not M.ask.shown, "the x and the question are gone with it")
+	eq(AoEFarmDB.diag.destroy.ok, 1, "it is noted")
+
+	Look(fang); Look(M.x); ClickX()
+	ok(M.ask.shown, "the question for another stack")
+	Look(cloth)
+	ok(M.x.parent == cloth and not M.ask.shown, "moving to another item withdraws it")
+	Advance(1); Look(M.x); ClickX()
+	ok(W.bags[1].items[2] and W.bags[0].items[4], "and the next click asks anew")
+	Look(nil)
+	ok(not M.x.shown and not M.ask.shown, "the mouse away from the bags: no x, no question")
+	Look(fang); Look(M.x); ClickX()
+	Advance(7); Look(M.x)
+	ok(M.x.shown and not M.words.text:find("again", 1, true), "a question nobody answers is withdrawn after a few seconds")
+	ClickX()
+	ok(W.bags[0].items[4], "so the click after that asks again")
+	Look(nil)
+
+	Look(empty)
+	ok(not M.x.shown, "an empty slot gets no x")
+	local doll = Button(0, 4, NewWidget("Frame", nil, UIParent))      -- an item button that is no bag button
+	Look(doll)
+	ok(not M.x.shown, "nor does an item button outside the bag windows")
+	A.Loot.Keep(201, true)
+	Look(fang)
+	ok(not M.x.shown, "nor what is on the keep list")
+	A.Loot.Keep(201, false)
+	W.bags[0].items[4].locked = true; Look(fang)
+	ok(not M.x.shown, "nor a locked stack")
+	W.bags[0].items[4].locked = nil
+	W.cursor = { bag = 0, slot = 4 }; Look(cloth)
+	ok(not M.x.shown, "nor anything while the hand holds an item")
+	W.cursor = nil
+	Combat(true); Look(cloth)
+	ok(not M.x.shown, "and none in a fight")
+	Combat(false)
+
+	local picked = W.pickups or 0
+	Look(cloth); Look(M.x); ClickX(); Advance(1)
+	W.bags[1].items[2].count = 19                    -- the stack changes between question and answer
+	ClickX(); Advance(1)
+	ok(W.bags[1].items[2] and Chat("did not destroy %[Runecloth%]#206 x20: that bag slot has changed"), "a stack that changed after the question stays, and chat says why")
+	eq(W.pickups or 0, picked, "it was not even picked up")
+	W.noDelete = true                                -- a game that does not let it be destroyed
+	Look(cloth); Look(M.x); ClickX(); Advance(1); ClickX(); Advance(1)
+	ok(W.bags[1].items[2] and W.bags[1].items[2].count == 19, "what the game refuses to destroy is still there")
+	eq(W.cursor, nil, "and back in its place, not in the hand")
+	ok(Chat("did not destroy %[Runecloth%]#206 x19: the game refused"), "chat says so")
+	eq(AoEFarmDB.diag.destroy.why, "the game refused", "and it is noted")
+	W.noDelete = false
+	eq(#W.deleted, 1, "nothing else was destroyed in all of that")
+
+	AoEFarmDB.destroyX = false
+	Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+	ok(not M.watch.shown, "the x has its own switch: off, the mouse is not followed")
+	W.focus = cloth; M.Hover()
+	ok(not M.x.shown, "and no x shows")
+	AoEFarmDB.destroyX = true
+	Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+	Look(cloth)
+	ok(M.watch.shown and M.x.shown, "on again: it is back")
+	SlashCmdList.AOEFARM("off"); Advance(0.5)
+	ok(not M.watch.shown and not M.x.shown, "the whole addon off: no x")
+	SlashCmdList.AOEFARM("on"); Advance(0.5)
+
+	-- the word the game wants typed before a rare item is destroyed
+	ok(HOOKS.StaticPopup_Show, "the game's question windows are watched")
+	local box = NewWidget("EditBox"); box.text = ""
+	W.popup = { which = "DELETE_GOOD_ITEM", editBox = box }
+	HOOKS.StaticPopup_Show("DELETE_GOOD_ITEM")
+	eq(box.text, "DELETE", "the word is filled in when the game asks for it")
+	box.text = ""
+	W.popup = { which = "DELETE_GOOD_QUEST_ITEM", GetEditBox = function() return box end }   -- as newer clients hand the box out
+	HOOKS.StaticPopup_Show("DELETE_GOOD_QUEST_ITEM")
+	eq(box.text, "DELETE", "for a rare quest item as well")
+	box.text = ""
+	W.popup = { which = "DELETE_ITEM", editBox = box }
+	HOOKS.StaticPopup_Show("DELETE_ITEM")
+	eq(box.text, "", "no other question window is written to")
+	W.popup = { which = "DELETE_GOOD_ITEM", editBox = box }
+	AoEFarmDB.fillDelete = false
+	HOOKS.StaticPopup_Show("DELETE_GOOD_ITEM")
+	eq(box.text, "", "it has its own switch")
+	AoEFarmDB.fillDelete = true
+	SlashCmdList.AOEFARM("off"); Advance(0.5)
+	HOOKS.StaticPopup_Show("DELETE_GOOD_ITEM")
+	eq(box.text, "", "and the whole addon off means off")
+	SlashCmdList.AOEFARM("on"); Advance(0.5)
+	W.popup = nil
+	HOOKS.StaticPopup_Show("DELETE_GOOD_ITEM")
+	eq(#W.deleted, 1, "filling in never destroys anything")
+
+	SlashCmdList.AOEFARM("keep"); Advance(1)
+	ok(AoEFarmWindow.height > 300 and AoEFarmWindow.height < 720, "the Bags page with its new card still fits (" .. tostring(AoEFarmWindow.height) .. ")")
+	SlashCmdList.AOEFARM("")
+	NoErrors("no error around destroying")
 end
 
 do  -- a merchant window in the middle of a fight: no key press sells anything
