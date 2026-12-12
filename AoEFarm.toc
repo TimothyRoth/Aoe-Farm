@@ -5,6 +5,7 @@
 ## Author: TimothyRoth
 ## X-License: MIT
 ## X-Website: https://github.com/TimothyRoth/Aoe-Farm
+## X-Curse-Project-ID: 1869453
 ## SavedVariables: AoEFarmDB
 ## SavedVariablesPerCharacter: AoEFarmCharDB
 ## IconTexture: Interface\Icons\INV_Shield_04
