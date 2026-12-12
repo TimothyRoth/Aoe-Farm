@@ -19,10 +19,11 @@ Type `/aoe` for the window. Every part has its own switch, and the whole addon h
 - **Gold per hour from a loot ledger.** Coins and items you loot (items at vendor price), less your repair bills. Selling, banking and mailing change nothing: what you looted stays looted. The Loot tab lists what the session brought, and chat says what each dungeon run brought.
 - **Reset dungeon.** A green button pops up for a minute when you walk out of a dungeon. One click resets, without a question.
 - **Dungeon runs.** The five runs an hour are counted, with the time until the next one is free.
-- **One warning line**, only when something needs you: `SWAP SHIELD`, `LAST SHIELD - REPAIR`, `WEAPON NEARLY BROKEN`, `NOT ATTACKING`, `BAGS FULL`.
+- **One warning line**, only when something needs you: `SWAP SHIELD`, `LAST SHIELD - REPAIR`, `WEAPON NEARLY BROKEN`, `NOT ATTACKING`, `BAGS NEARLY FULL`, `BAGS FULL`.
 - **Bag marks.** The cheapest stacks carry their vendor value, so you know what to throw away when the bags are full; items a vendor pays nothing for carry a `0`. Look and colour are yours to choose. A keep list leaves out what you collect.
-- **Destroying from the bags.** Point at an item and a small x shows: click it, it asks, click again and the stack is gone - no dragging, no typing. And when the game's own question wants `DELETE` typed, the word is filled in for you.
-- **Selling junk** at a merchant with one click, or by itself if you switch that on.
+- **Destroying from the bags.** Point at an item and a small x shows: click it, it asks and says what a vendor would pay, click again and the stack is gone - no dragging, no typing. The cheapest stacks can go straight from the window. And when the game's own question wants `DELETE` typed, the word is filled in for you.
+- **At the merchant.** Selling junk with one click, or by itself if you switch that on - grey items, or up to the quality you choose. Repairing by itself, if you switch that on.
+- **Your last sessions** side by side: how long, what they brought, gold per hour.
 - **A word when a newer version is out**, heard from guild and group members who already have it.
 
 ![The Loot tab after a dungeon run](https://raw.githubusercontent.com/TimothyRoth/Aoe-Farm/main/screenshots/loot.png)
@@ -40,7 +41,7 @@ Type `/aoe` for the window. Every part has its own switch, and the whole addon h
 
 ## Good to know
 
-- AoE Farm keeps to itself: it changes no setting of the game or of another addon on its own. Works with EllesmereUI Bags and the standard bags.
+- AoE Farm keeps to itself: it changes no setting of the game or of another addon on its own. Works with EllesmereUI Bags and the standard bags; other bag addons should work but are not tried.
 - Items count at vendor price, so cloth or a blue you sell at the auction house is worth more than shown.
 - `/aoe help` lists all chat commands; everything a command does can also be clicked in the window.
 

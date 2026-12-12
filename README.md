@@ -66,6 +66,7 @@ Outside a fight the swap key simply puts on the freshest shield.
 - `SHIELDS LOW - REPAIR` - between fights: all your shields together no longer last a fight like your last ones
 - `WEAPON NEARLY BROKEN` - main hand at 10% or less (a broken weapon means no parry)
 - `NOT ATTACKING` - three seconds in a fight without auto-attack (your seal only heals you while you swing)
+- `BAGS NEARLY FULL` - two free bag slots or fewer (the number is yours to set, 1 to 10; it has its own switch)
 - `BAGS FULL`
 
 The shield warnings come with a sound (it has its own switch).
@@ -75,16 +76,24 @@ The shield warnings come with a sound (it has its own switch).
 - **The cheapest stacks** carry their vendor value in the corner (`39c`, `2s`) - what it costs you to throw that stack away when the bags are full. By default a frame, red for the cheapest, then orange, then yellow. Counted by the vendor price of the whole stack. How many are marked (1 to 8, 3 by default) is yours to set; the same number is listed on the Overview. Left out on purpose: shields, soulbound gear, consumables, bags, reagents, ammunition, quest items and keys.
 - **What has no vendor price** carries a `0`, by default with a blue glow: a vendor pays nothing for it. That does not make it worthless - a lockbox or a token has no vendor price either - it only tells you that selling is not what it is for. Quest items, keys, the hearthstone and soulbound gear are left alone.
 
-**Keep list.** What you put on it is never marked, never sold as junk and gets no x to destroy it - cloth you keep for bandages, an item you collect. Three ways to put an item on it: click its row under *Cheapest in the bags* on the Overview, drop it from your bags on the box on the *Bags* tab, or type `/aoe keep` and shift-click the item. The *Bags* tab lists what is kept; a click on an entry takes it off again. The list is shared by your characters.
+**Keep list.** What you put on it is never marked, never sold as junk and gets no x to destroy it - cloth you keep for bandages, an item you collect. Three ways to put an item on it: click its row under *Cheapest in the bags* on the Overview, drop it from your bags on the box on the *Bags* tab, or type `/aoe keep` and shift-click the item. The *Bags* tab lists what is kept, four entries at a time (the mouse wheel scrolls); a click on an entry takes it off again. The list is shared by your characters.
 
-**Selling junk.** *Sell junk now* on the *Bags* tab (or `/aoe sell`) sells every grey item a merchant pays for, while a merchant window is open; chat says how many stacks and for how much. With *Sell junk when a merchant window opens* switched on (it is off to begin with) that happens by itself. Never sold: anything that is not grey, anything bound to you, anything on the keep list. Nothing is sold in a fight.
+**Selling junk.** *Sell junk now* on the *Bags* tab (or `/aoe sell`) sells every grey item a merchant pays for, while a merchant window is open; chat says how many stacks and for how much. With *Sell junk when a merchant window opens* switched on (it is off to begin with) that happens by itself. Nothing is sold in a fight.
+
+What counts as junk is yours to choose with *Junk is* on the *Bags* tab: *Grey only* to begin with, or *Up to white*, *Up to green*, *Up to blue*. Above grey that means weapons, armour, cloth and other trade goods, recipes, gems and odds and ends of that quality or below - so put on the keep list what you want to keep before you raise it. Never sold, whatever you choose: anything bound to you, anything on the keep list, anything above blue, and above grey no food, potions or other things you use, no bags, reagents, quest items or keys.
+
+**Repairing.** With *Repair everything when a merchant window opens* switched on (*Bags* tab, off to begin with) AoE Farm repairs all your gear at a merchant who can, from your own gold, and chat says for how much. If your gold does not reach while junk is being sold, it tries once more when the junk is sold; if it still does not reach, chat says what the repair would cost and nothing is repaired. The bill comes off the gold per hour like any repair.
 
 **Destroying from the bags.** Two helpers for throwing things away, each with its own switch on the *Bags* tab, both on to begin with:
 
-- **An x on the item you point at.** Move the mouse onto an item in your bags and a small red x shows in its top right corner. Click the x and it asks (`Destroy [item] x20?`); click it again and the stack is gone - nothing to drag out of the bag, nothing to type, also for the rare items the game wants `DELETE` typed for. Moving the mouse to another item or away, or waiting a few seconds, withdraws the question, and a double click is not taken as an answer. Chat says what was destroyed. No x shows on what is on the keep list, on a locked stack, while your cursor holds something, or in a fight - there the game lets no addon pick an item up, so drag the item out of the bag yourself. A destroyed stack cannot be brought back.
+- **An x on the item you point at.** Move the mouse onto an item in your bags and a small red x shows in its top right corner (*Its corner* on the *Bags* tab moves it to another corner, if something else is drawn there). Click the x and it asks (`Destroy [item] x20?`, with what a vendor would pay for the stack, and a red line if it is a quest item); click it again and the stack is gone - nothing to drag out of the bag, nothing to type, also for the rare items the game wants `DELETE` typed for. Moving the mouse to another item or away, or waiting a few seconds, withdraws the question, and a double click is not taken as an answer. Chat says what was destroyed. A destroyed stack cannot be brought back.
+  - No x shows on what is on the keep list, on the hearthstone, on a spare shield (a shield that is bound to you), on a locked stack, while your cursor holds something, or in a fight - there the game lets no addon pick an item up, so drag the item out of the bag yourself.
+  - The same x sits on the rows under *Cheapest in the bags* on the Overview, so the cheapest stack can go without opening the bags: one click asks in the row, a second click destroys.
+  - *No question for grey items and worthless ones* (off to begin with): with it, a grey item and a common item a vendor pays nothing for are gone with the first click. Everything else is still asked about, quest items included.
+  - What you destroy with the x comes off what the session looted, so the gold per hour does not count loot you threw away.
 - **DELETE filled in.** When you destroy a rare or better item the game's own way, its question wants the word `DELETE` typed. AoE Farm types it for you; you still click *Yes* or press Enter.
 
-Works with EllesmereUI Bags and the standard bags.
+The marks and the x work with EllesmereUI Bags and the standard bags. Other bag addons (Bagnon, Baganator, AdiBags, ArkInventory, BetterBags and the like) are recognised when they build their item buttons on the game's own bag button, as nearly all do - but that is written from how these addons are made, not tried with them: tell me if the marks or the x are missing or sit on the wrong item. A button that shows another picture than the slot it stands for holds is left alone, and the question always names the item that will go.
 
 ## Using it
 
@@ -92,9 +101,9 @@ Everything a chat command does is also a button or switch in the window; the com
 
 - `/aoe` - the window, with five tabs:
   - *Overview*: gold per hour (whole session and last 10 minutes), looted, time, the dungeon runs of the hour, every shield with its durability bar, the cheapest stacks.
-  - *Loot*: how much of the gold per hour is raw gold and how much is loot at vendor price, what repairs took, what the dungeon runs brought, and what you looted this session with count and value, most valuable first (the mouse wheel scrolls the list; a click on the coin tile opens this page).
+  - *Loot*: how much of the gold per hour is raw gold and how much is loot at vendor price, what repairs took, what the dungeon runs brought, and what you looted this session with count and value, most valuable first (the mouse wheel scrolls the list; a click on the coin tile opens this page). Below it, *Earlier sessions*: a line for each of your last five sessions - when, how long, what it brought and per hour.
   - *Shield swap*: when to swap, the swap key, the macros.
-  - *Bags*: the bag marks, destroying from the bags, the keep list, selling junk.
+  - *Bags*: the bag marks, destroying from the bags, the keep list, selling junk and repairing at a merchant.
   - *Settings*: tiles, session and dungeon runs, warnings and the rest.
 
 <table>
@@ -115,7 +124,7 @@ Everything a chat command does is also a button or switch in the window; the com
 - `/aoe macro` - the swap button macro; `/aoe macro Consecration` - an ability macro (the two *Make macro* buttons on the *Shield swap* tab).
 - `/aoe new` - end the session; chat says what it brought, and the next fight starts a new one (*New session* on the Overview and the Loot page).
 - `/aoe reset` - reset the dungeon (*Reset dungeon now* in the settings).
-- `/aoe sell` - at a merchant: sell the grey items (*Sell junk now* on the *Bags* tab).
+- `/aoe sell` - at a merchant: sell the junk - the grey items, or up to the quality you chose (*Sell junk now* on the *Bags* tab).
 - `/aoe keep` - the *Bags* tab with the keep list; `/aoe keep [item]` (shift-click the item) puts it on the list or takes it off (the box and the entries on the *Bags* tab).
 - `/aoe move` - move mode (*Move the tiles* in the settings).
 - `/aoe help` - the list of commands in chat.
@@ -144,7 +153,8 @@ The *Shield swap* tab says in a sentence which of these the game currently allow
 
 AoE Farm keeps a ledger of what you loot: the coins that come in, and how many of each item. Gold per hour is that ledger - raw gold plus the items at vendor price, less the repair bills - divided by the time since the session's first fight. So:
 
-- selling to a vendor changes nothing, and neither does the bank, the mail, a trade, the auction house or throwing something away: what you looted stays looted;
+- selling to a vendor changes nothing, and neither does the bank, the mail, a trade or the auction house: what you looted stays looted;
+- what you destroy with AoE Farm's x comes off again, up to what the session looted of that item - loot you throw away is no income (a stack you drag out of the bag the game's own way is not noticed and stays counted);
 - a repair bill you pay at a merchant is taken off, because it is what the farm costs: the tile, the Overview (`AFTER REPAIRS`) and the Loot page show what is left. Everything the merchant repairs counts, the spare shields in your bags included, and so does damage from before the session. *Take repair bills off the gold per hour* in the settings switches that off; then the bill is ignored as before;
 - the clock runs from the first fight on, waiting included: the half hour you stand around until the next dungeon run is free is part of what the farm brings in an hour. *Stop the session clock while you are AFK or logged out* in the settings (off to begin with) leaves out the time you are flagged AFK and the time you were logged out; a fight is never AFK, and the game flags you after about five minutes without input, so those minutes still count;
 - items count at vendor price (cloth or a blue you sell at the auction house is worth more than shown);
@@ -152,6 +162,8 @@ AoE Farm keeps a ledger of what you loot: the coins that come in, and how many o
 - quest rewards count, and so does something you craft (the materials were counted when you looted them).
 
 The ledger belongs to the session. A session starts with your first fight and ends when you click *New session* (or type `/aoe new`), or when you have been logged out for more than 20 minutes; the next fight then starts a new one. It survives a reload and a short logout.
+
+A session that ends leaves one line behind, if it lasted a minute and brought anything: the *Loot* tab lists the last five under *Earlier sessions*, per character, and *Forget them* empties the list. *Keep a line on each of the last 5 sessions* in the settings switches that off.
 
 ## A newer version
 
@@ -161,7 +173,7 @@ So the word spreads from player to player: you hear of a new version once someon
 
 ## Other addons
 
-AoE Farm keeps to itself. It changes no setting of another addon and none of the game on its own, replaces no function, and adds only names of its own (a test checks that). On the bags it only draws: the marks and the x are its own frames laid over the bag buttons of EllesmereUI Bags or the standard bags, which it neither moves nor writes to.
+AoE Farm keeps to itself. It changes no setting of another addon and none of the game on its own, replaces no function, and adds only names of its own (a test checks that). On the bags it only draws: the marks and the x are its own frames laid over the bag buttons of EllesmereUI Bags, the standard bags or another bag addon, which it neither moves nor writes to.
 
 What it does to your character and account, and when:
 
@@ -170,8 +182,9 @@ What it does to your character and account, and when:
 - it binds the swap key **you** press in the window, and refuses a key that already does something;
 - it makes a macro when **you** click *Make macro*;
 - it resets your dungeons when **you** click `RESET DUNGEON`;
-- it sells grey items at a merchant when **you** click *Sell junk now*, or by itself once you switched that on;
-- it destroys a stack in your bags when **you** click its x and then click it again - never by itself, never in a fight;
+- it sells junk at a merchant - grey items, or up to the quality **you** chose - when **you** click *Sell junk now*, or by itself once you switched that on;
+- it repairs your gear at a merchant from your own gold, once you switched that on;
+- it destroys a stack in your bags when **you** click its x and then click it again (with the first click for grey and worthless items, once you switched that on) - never by itself, never in a fight;
 - it types `DELETE` into the game's question when you destroy a rare item (a switch; the *Yes* stays yours);
 - it sends its version number to the AoE Farm of your guild and group, unseen (see *A newer version*; it has its own switch);
 - an item you drop on the keep list's box goes straight back to its place in your bags;
