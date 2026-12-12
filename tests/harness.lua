@@ -1769,9 +1769,12 @@ do  -- destroying from the bags: an x on the item under the mouse, and the typed
 	ok(W.bags[1].items[2] and Chat("did not destroy %[Runecloth%]#206 x20: that bag slot has changed"), "a stack that changed after the question stays, and chat says why")
 	eq(W.pickups or 0, picked, "it was not even picked up")
 	W.noDelete = true                                -- a game that does not let it be destroyed
-	Look(cloth); Look(M.x); ClickX(); Advance(1); ClickX(); Advance(1)
+	Look(cloth); Look(M.x); ClickX(); Advance(1); ClickX(); Advance(0.3)
+	ok(not Chat("the game refused"), "nothing is said before the game had its time")
+	Advance(2)
 	ok(W.bags[1].items[2] and W.bags[1].items[2].count == 19, "what the game refuses to destroy is still there")
 	eq(W.cursor, nil, "and back in its place, not in the hand")
+	eq(AoEFarmDB.diag.destroy.hand, true, "that it stayed in the hand is noted")
 	ok(Chat("did not destroy %[Runecloth%]#206 x19: the game refused"), "chat says so")
 	eq(AoEFarmDB.diag.destroy.why, "the game refused", "and it is noted")
 	W.noDelete = false

@@ -2134,23 +2134,90 @@ do
 		d.shown = (d.shown or 0) + 1                -- for the author: the x found a bag button
 	end
 
-	function MARK.Click()               -- the first click asks, the second is the answer
+	function MARK.No(t, why)            -- nothing was destroyed, and why
+		local d = Note("destroy")
+		MARK.tried = nil
+		d.failed, d.why = (d.failed or 0) + 1, why
+		Print("did not destroy " .. MARK.Name(t) .. ": " .. why .. ".")
+	end
+
+	function MARK.Count(id)             -- how many of that item the bags hold
+		local n = 0
+		for bag = 0, LAST_BAG do
+			for slot = 1, C.GetContainerNumSlots(bag) or 0 do
+				local info = C.GetContainerItemInfo(bag, slot)
+				if info and info.itemID == id then n = n + (info.stackCount or 1) end
+			end
+		end
+		return n
+	end
+
+	-- The first click asks. The second is the answer: it hands back the stack that is to go, once
+	-- the slot has been looked at again.
+	function MARK.Click()
 		local t = MARK.at
-		if not t then return end
+		if not t then return nil end
 		local now = GetTime()
 		if not MARK.armed then
 			local d = Note("destroy")
 			d.asked = (d.asked or 0) + 1
 			MARK.armed = now
-			return MARK.Say()
+			MARK.Say()
+			return nil
 		end
-		if now - MARK.armed < MARK.GAP then return end
+		if now - MARK.armed < MARK.GAP then return nil end
+		MARK.armed = nil
+		if InCombatLockdown() then return MARK.No(t, "not in a fight - there the game lets only you move an item") end
+		if CursorBusy() then return MARK.No(t, "your cursor holds something") end
+		local info = C.GetContainerItemInfo(t.bag, t.slot)
+		if not info or info.itemID ~= t.id or (info.stackCount or 1) ~= t.count or info.isLocked or db.keep[t.id] then
+			return MARK.No(t, "that bag slot has changed")
+		end
+		t.had = MARK.Count(t.id)
+		MARK.tried = now
+		return t
+	end
+
+	-- After the click's own two calls: what came of it. The game may take a moment, so the bags
+	-- are looked at a few times before anything is said.
+	function MARK.After(t, kind, id)
+		local d = Note("destroy")
 		MARK.Off()
-		MARK.Destroy(t)
+		if not (kind == "item" and id == t.id) then
+			if kind ~= nil then ClearCursor() end       -- whatever came up goes back
+			return MARK.No(t, "the game did not let it be picked up")
+		end
+		d.hand = GetCursorInfo() ~= nil                 -- for the author: still in the hand right after the call?
+		d.err, d.blocked = nil, nil
+		local looks = 0
+		local function Look()
+			looks = looks + 1
+			if MARK.Count(t.id) <= t.had - t.count then
+				MARK.tried = nil
+				d.ok = (d.ok or 0) + 1
+				return Print("destroyed " .. MARK.Name(t) .. ".")
+			end
+			if looks < 5 then
+				return C_Timer.After(0.3, function() Safe(Look) end)
+			end
+			local held, heldID = GetCursorInfo()
+			if held == "item" and heldID == t.id then ClearCursor() end     -- still in the hand: back to its place
+			MARK.No(t, "the game refused")
+		end
+		C_Timer.After(0.2, function() Safe(Look) end)
 	end
 
 	x:RegisterForClicks("LeftButtonUp")
-	x:SetScript("OnClick", function() Safe(MARK.Click) end)
+	-- Picking the stack up and destroying it stay in the click's own handler, with nothing wrapped
+	-- around them: the game takes DeleteCursorItem() only straight from a click of the player.
+	x:SetScript("OnClick", function()
+		local fine, t = Safe(MARK.Click)
+		if not (fine and t) then return end
+		C.PickupContainerItem(t.bag, t.slot)
+		local kind, id = GetCursorInfo()
+		if kind == "item" and id == t.id then DeleteCursorItem() end
+		Safe(MARK.After, t, kind, id)
+	end)
 	x:SetScript("OnEnter", function() MARK.over = true; Safe(MARK.Say) end)
 	x:SetScript("OnLeave", function() MARK.over = nil; Safe(MARK.Say) end)
 	x:SetScript("OnHide", function() ask:Hide() end)
@@ -2169,43 +2236,6 @@ do
 		watch:SetShown(on)
 		if not on then MARK.Off() end
 	end
-end
-
--- Inside the player's second click on the x, and only there.
-function MARK.Destroy(t)
-	local d, name = Note("destroy"), MARK.Name(t)
-	local function No(why)
-		MARK.tried = nil
-		d.failed, d.why = (d.failed or 0) + 1, why
-		Print("did not destroy " .. name .. ": " .. why .. ".")
-	end
-	if InCombatLockdown() then return No("not in a fight - there the game lets only you move an item") end
-	if CursorBusy() then return No("your cursor holds something") end
-	local info = C.GetContainerItemInfo(t.bag, t.slot)
-	if not info or info.itemID ~= t.id or (info.stackCount or 1) ~= t.count or info.isLocked or db.keep[t.id] then
-		return No("that bag slot has changed")
-	end
-	MARK.tried = GetTime()
-	C.PickupContainerItem(t.bag, t.slot)
-	local kind, id = GetCursorInfo()
-	if not (kind == "item" and id == t.id) then
-		if kind ~= nil then ClearCursor() end       -- whatever came up goes back
-		return No("the game did not let it be picked up")
-	end
-	DeleteCursorItem()
-	if GetCursorInfo() ~= nil then                  -- still in the hand: back to its place
-		ClearCursor()
-		return No("the game refused")
-	end
-	C_Timer.After(0.5, function()
-		Safe(function()
-			local now = C.GetContainerItemInfo(t.bag, t.slot)
-			if now and now.itemID == t.id and (now.stackCount or 1) == t.count then return No("the game refused") end
-			MARK.tried = nil
-			d.ok = (d.ok or 0) + 1
-			Print("destroyed " .. name .. ".")
-		end)
-	end)
 end
 
 -- The game asks for a typed word before a rare or better item is destroyed. Once that question
@@ -3811,7 +3841,7 @@ local function OnBlocked(addon, func)
 	if addon ~= ADDON then return end
 	local d, now = Diag(), GetTime()
 	func = tostring(func)
-	if MARK.tried and now - MARK.tried <= 1.5 then                    -- from the click on the x just now: only noted
+	if MARK.tried and now - MARK.tried <= 2 then                      -- from the click on the x just now: only noted
 		Note("destroy").blocked = func
 		return
 	end
@@ -3834,7 +3864,12 @@ events.ADDON_ACTION_BLOCKED = OnBlocked
 events.ADDON_ACTION_FORBIDDEN = OnBlocked
 events.MACRO_ACTION_BLOCKED = function(func) swap.Refused("macro action blocked: " .. tostring(func)) end
 events.MACRO_ACTION_FORBIDDEN = function(func) swap.Refused("macro action forbidden: " .. tostring(func)) end
-events.UI_ERROR_MESSAGE = function(_, message) swap.Refused(message) end
+events.UI_ERROR_MESSAGE = function(_, message)
+	if MARK.tried and GetTime() - MARK.tried <= 2 and type(message) == "string" and not (issecretvalue and issecretvalue(message)) then
+		Note("destroy").err = message                   -- what the game said to the click on the x
+	end
+	swap.Refused(message)
+end
 
 function events.PLAYER_LOGOUT()
 	if cdb and cdb.session then cdb.session.seen = time() end
