@@ -1960,7 +1960,8 @@ end
 -- reload until it is installed. Whoever hears a lower number answers with its own.
 -- ---------------------------------------------------------------------------------------------
 
-local news = { PREFIX = "AoEFarm", URL = "github.com/TimothyRoth/Aoe-Farm/releases/latest", KEEP = 14 * 24 * 3600,
+local news = { PREFIX = "AoEFarm", URL = "curseforge.com/wow/addons/aoe-farm", GIT = "github.com/TimothyRoth/Aoe-Farm/releases/latest",
+	KEEP = 14 * 24 * 3600,
 	sent = {}, answer = {}, size = 0 }
 
 function news.Parse(text)           -- "1.2.8" -> 1002008; nil for anything that is no version
@@ -1984,7 +1985,8 @@ function news.Tell()
 	local newer = db.enabled and db.tellNew and news.Newer()
 	if not newer then return end
 	news.told = newer
-	Print(format("version %s is out, you have %s. Get it at |cffffd200%s|r - /aoe update shows that link to copy.", newer, VERSION, news.URL))
+	Print(format("version %s is out, you have %s. Get it with the CurseForge app, at |cffffd200%s|r or at |cffffd200%s|r - /aoe update shows the links to copy.",
+		newer, VERSION, news.URL, news.GIT))
 end
 
 function news.Send(channel, answer)  -- an answer is always sent; the rest at most every ten seconds
@@ -2488,14 +2490,14 @@ local function ApplyMinimap()
 	if db.minimapButton then minimapIcons:Show(ADDON) else minimapIcons:Hide(ADDON) end
 end
 
--- Where to get the newest version: a small box with the link in it, marked, so Ctrl+C takes it
--- along (text in the chat can be neither clicked nor copied).
+-- Where to get the newest version: a small box with the two links in it, the first one marked,
+-- so Ctrl+C takes it along (text in the chat can be neither clicked nor copied).
 function news.Show()
 	local box = news.box
 	if not box then
 		box = CreateFrame("Frame", "AoEFarmUpdate", UIParent)
 		news.box = box
-		box:SetSize(440, 136)
+		box:SetSize(440, 190)
 		box:SetPoint("CENTER", 0, 140)
 		box:SetFrameStrata("DIALOG")
 		box:EnableMouse(true)
@@ -2503,22 +2505,32 @@ function news.Show()
 		Outline(box, 0, 0, 0, 1)
 		box.title = WText(box, 13, 1, 1, 1)
 		box.title:SetPoint("TOPLEFT", 14, -13)
-		box.link = Input(box, 412, "")
-		box.link:SetMaxLetters(0)
-		box.link:SetPoint("TOPLEFT", 14, -38)
-		box.link:SetScript("OnTextChanged", function(_, typed)      -- the link stays the link
-			if typed then
-				box.link:SetText("https://" .. news.URL)
-				box.link:HighlightText()
-			end
-		end)
-		box.link:HookScript("OnEditFocusGained", function() box.link:HighlightText() end)
-		box.link:SetScript("OnEscapePressed", function() box:Hide() end)
-		box.link:SetScript("OnEnterPressed", function() box:Hide() end)
+		local function Link(label, url, y)      -- a line that holds a link and keeps holding it
+			local caption = WText(box, 10, 0.45, 0.48, 0.54)
+			caption:SetPoint("TOPLEFT", 14, y)
+			caption:SetText(label)
+			local e = Input(box, 412, "")
+			e:SetMaxLetters(0)
+			e:SetPoint("TOPLEFT", 14, y - 14)
+			e.url = "https://" .. url
+			e:SetScript("OnTextChanged", function(_, typed)
+				if typed then
+					e:SetText(e.url)
+					e:HighlightText()
+				end
+			end)
+			e:HookScript("OnEditFocusGained", function() e:HighlightText() end)
+			e:HookScript("OnEditFocusLost", function() e:HighlightText(0, 0) end)
+			e:SetScript("OnEscapePressed", function() box:Hide() end)
+			e:SetScript("OnEnterPressed", function() box:Hide() end)
+			return e
+		end
+		box.link = Link("CURSEFORGE", news.URL, -38)
+		box.git = Link("GITHUB", news.GIT, -80)
 		box.note = WText(box, 11, 0.62, 0.65, 0.71)
-		box.note:SetPoint("TOPLEFT", 14, -66)
+		box.note:SetPoint("TOPLEFT", 14, -124)
 		box.note:SetWidth(412)
-		box.note:SetText("Ctrl+C copies the link. Open it in your browser, download AoEFarm.zip and unpack it over the old AoEFarm folder in Interface/AddOns. Your settings are kept.")
+		box.note:SetText("Click a link, Ctrl+C copies it. The CurseForge app updates the addon by itself. By hand: download the zip and unpack it over the old AoEFarm folder in Interface/AddOns. Your settings are kept.")
 		local close = FlatButton(box, "Close", 70, function() box:Hide() end)
 		close:SetPoint("BOTTOMRIGHT", -14, 10)
 		if UISpecialFrames then table.insert(UISpecialFrames, "AoEFarmUpdate") end
@@ -2526,7 +2538,8 @@ function news.Show()
 	local newer = news.Newer()
 	box.title:SetText(newer and format("AoE Farm %s is out - you have %s. Get it here:", newer, VERSION)
 		or format("You have AoE Farm %s. The newest version is always here:", VERSION))
-	box.link:SetText("https://" .. news.URL)
+	box.link:SetText(box.link.url)
+	box.git:SetText(box.git.url)
 	box:Show()
 	box.link:SetFocus()
 	box.link:HighlightText()
@@ -3602,7 +3615,7 @@ SlashCmdList.AOEFARM = function(msg)
 			"/aoe sell - at a merchant: sell the grey items",
 			"/aoe keep - the keep list; /aoe keep [item] puts an item on it or takes it off",
 			"/aoe move - drag the tiles, the warning line and the reset button",
-			"/aoe update - where to get the newest version: the link, to copy",
+			"/aoe update - where to get the newest version: the links, to copy",
 		}) do Print(line) end
 	end
 end
