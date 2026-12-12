@@ -21,7 +21,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.9"
+local VERSION = "1.2.10"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -63,6 +63,7 @@ local DEFAULTS = {
 	warnAttack = true,    -- "NOT ATTACKING" in a fight
 	sound = true,         -- a sound with a new shield warning
 	showReset = true,     -- a "Reset dungeon" button for a minute after leaving one
+	resetSize = 200,      -- ... this large, in percent of a tile's height
 	netRepair = true,     -- repair bills come off the gold per hour
 	pauseAFK = false,     -- on: the session clock stands while AFK, and stood while logged out
 	countRuns = true,     -- count dungeon runs against the five an hour
@@ -1486,14 +1487,18 @@ mover:SetScript("OnDragStop", function()
 	PlaceRoot()
 end)
 
--- Reset dungeon: a button that pops up beside the tiles for a minute after walking out of a
--- dungeon. One click resets, without a question. It never shows inside, to a ghost, or to
--- someone who is in a group without leading it. In move mode it can be dragged on its own.
+-- Reset dungeon: a button that pops up in the middle of the screen for a minute after walking
+-- out of a dungeon. One click resets, without a question. It never shows inside, to a ghost, or
+-- to someone who is in a group without leading it. It has a place and a size of its own: in
+-- move mode it is dragged by itself, and the tiles can go elsewhere without it.
 local RESET_W = 150
-local reset = { till = 0, loginAt = 0, x = GOLD_X - TILE / 2 - 5 - 75 }
+local reset = { till = 0, loginAt = 0, x = GOLD_X - TILE / 2 - 5 - 75, previewTill = 0 }   -- x: where it used to hang on the tiles
+function reset.Scale()
+	return max(50, min(400, tonumber(db and db.resetSize) or 200)) / 100
+end
 local resetButton = CreateFrame("Button", nil, UIParent)
 resetButton:SetSize(RESET_W, TILE)
-resetButton:SetPoint("CENTER", root, "CENTER", reset.x, TILE_Y)
+resetButton:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
 resetButton:SetFrameStrata("HIGH")
 resetButton:SetMovable(true)
 resetButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -1538,9 +1543,49 @@ do
 	time:SetWidth(RESET_W - 2)
 	resetButton.time = time
 
-	resetButton.Place = function()
+	resetButton.Place = function()      -- db.bx / db.by: from the middle of the screen, whatever the size
+		local scale = reset.Scale()
+		resetButton:SetScale(scale)
 		resetButton:ClearAllPoints()
-		resetButton:SetPoint("CENTER", root, "CENTER", reset.x + (db.rx or 0), TILE_Y + (db.ry or 0))
+		resetButton:SetPoint("CENTER", UIParent, "CENTER", (db.bx or 0) / scale, (db.by or 0) / scale)
+	end
+
+	-- After its size was changed in the settings: what it looks like, for a few seconds. A
+	-- picture only - it takes no click, and the real button is left alone.
+	reset.Preview = function()
+		resetButton.Place()
+		if resetButton:IsShown() then return end        -- the button itself is there to look at
+		local p = reset.preview
+		if not p then
+			p = CreateFrame("Frame", nil, UIParent)
+			reset.preview = p
+			p:SetFrameStrata("HIGH")
+			local back = p:CreateTexture(nil, "BACKGROUND")
+			back:SetAllPoints()
+			back:SetColorTexture(0.03, 0.03, 0.03, 1)
+			local front = p:CreateTexture(nil, "BORDER")
+			front:SetPoint("TOPLEFT", 1, -1)
+			front:SetPoint("BOTTOMRIGHT", -1, 1)
+			front:SetColorTexture(0.03, 0.5, 0.38, 0.75)
+			local name = Text(p, 13)
+			name:SetPoint("CENTER", 0, 5)
+			name:SetText("RESET DUNGEON")
+			name:SetTextColor(1, 1, 1)
+			local note = Text(p, 9)
+			note:SetPoint("CENTER", 0, -9)
+			note:SetText("this is its size")
+			note:SetTextColor(1, 1, 1)
+		end
+		local scale = reset.Scale()
+		p:SetScale(scale)
+		p:SetSize(RESET_W, TILE)
+		p:ClearAllPoints()
+		p:SetPoint("CENTER", UIParent, "CENTER", (db.bx or 0) / scale, (db.by or 0) / scale)
+		p:Show()
+		reset.previewTill = GetTime() + 4
+		C_Timer.After(4.1, function()
+			if GetTime() >= reset.previewTill then p:Hide() end
+		end)
 	end
 
 	-- in move mode: the button shows as a preview, under a handle of its own
@@ -1557,10 +1602,11 @@ do
 	ghost:SetScript("OnDragStart", function() resetButton:StartMoving() end)
 	ghost:SetScript("OnDragStop", function()
 		resetButton:StopMovingOrSizing()
-		local bx, by = resetButton:GetCenter()
-		local rx, ry = root:GetCenter()
-		if bx and rx then
-			db.rx, db.ry = floor(bx - rx - reset.x + 0.5), floor(by - ry - TILE_Y + 0.5)
+		local bx, by = resetButton:GetCenter()            -- in the button's own, scaled measure
+		local ux, uy = UIParent:GetCenter()
+		if bx and ux then
+			local scale = reset.Scale()
+			db.bx, db.by = floor(bx * scale - ux + 0.5), floor(by * scale - uy + 0.5)
 		end
 		resetButton.Place()
 	end)
@@ -2765,7 +2811,7 @@ local function BuildWindow()
 	local move = FlatButton(tiles, "Move the tiles", 110, function() SetMoveMode(true) end)
 	move:SetPoint("TOPLEFT", tiles, "TOPLEFT", L, -28 - 2 * 24 - 1)
 	local resetPos = FlatButton(tiles, "Reset position", 110, function()
-		db.x, db.y, db.rx, db.ry, db.ax, db.ay = 0, 0, 0, 0, 0, 0
+		db.x, db.y, db.bx, db.by, db.ax, db.ay = 0, 0, 0, 0, 0, 0
 		PlaceRoot(); resetButton.Place(); alert.Place()
 	end)
 	resetPos:SetPoint("TOPLEFT", tiles, "TOPLEFT", R, -28 - 2 * 24 - 1)
@@ -2892,15 +2938,16 @@ local function BuildWindow()
 
 	local general = Card(settings, "GENERAL")
 	general:SetPoint("TOPLEFT", warn, "BOTTOMLEFT", 0, -8)
-	Rows(general, 4)
+	Rows(general, 5)
 	local resetNow = FlatButton(general, "Reset dungeon now", 130, ResetDungeon)
-	resetNow:SetPoint("TOPLEFT", general, "TOPLEFT", L, -28 - 3 * 24 - 1)
+	resetNow:SetPoint("TOPLEFT", general, "TOPLEFT", L, -28 - 4 * 24 - 1)
 	At(Toggle(general, "Minimap button", "minimapButton", ApplyMinimap, COL_W), general, L, 1)
 	At(Toggle(general, "\"Reset dungeon\" button when you leave a dungeon", "showReset", nil, INNER - 20), general, L, 2)
+	At(Stepper(general, "... its size", "resetSize", 50, 400, reset.Preview, INNER - 20, "%", 25), general, L, 3).needs = "showReset"
 	At(Toggle(general, "Say in chat when a newer version is out", "tellNew", function()
 		version:SetText(news.Label())
 		if db.tellNew then news.Tell(); news.Broadcast() end
-	end, INNER - 20), general, L, 3)
+	end, INNER - 20), general, L, 4)
 	local getNew = FlatButton(general, "Get the newest version", 150, news.Show)
 	getNew:SetPoint("LEFT", resetNow, "RIGHT", 8, 0)
 	local slash = WText(general, 11, 0.45, 0.48, 0.54)
@@ -3324,7 +3371,14 @@ function events.PLAYER_LOGIN()
 	if (tonumber(db.v) or 1) < 3 then      -- so did the clock that stands while AFK: waiting is part of the hour
 		db.pauseAFK = false
 	end
-	db.v = 3
+	if (tonumber(db.v) or 1) < 4 then      -- the reset button used to hang on the tiles, left of them:
+		if (tonumber(db.rx) or 0) ~= 0 or (tonumber(db.ry) or 0) ~= 0 then   -- one that was dragged stays where it was put
+			db.bx = (db.x or 0) + reset.x + (tonumber(db.rx) or 0)
+			db.by = (db.y or 0) + TILE_Y + (tonumber(db.ry) or 0)
+		end
+		db.rx, db.ry = nil, nil
+	end
+	db.v = 4
 	if type(db.keep) ~= "table" then db.keep = {} end
 	if type(INSTANCE_RESET_SUCCESS) == "string" then      -- "%s has been reset.", as a pattern
 		Loot.resetText = "^" .. INSTANCE_RESET_SUCCESS:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d%%%$s", ".+"):gsub("%%s", ".+") .. "$"
@@ -3623,4 +3677,4 @@ end
 -- For the tests.
 AoEFarm = { S = S, swap = swap, stage = stage, Wanted = Wanted, Staged = Staged, Launch = function() return launch end,
 	Money = Money, Rate = Rate, RecentRate = RecentRate, PullWear = PullWear, AlertText = AlertText, BindSwapKey = BindSwapKey,
-	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, AlertBox = alert.box, LootLines = Loot.Lines, Loot = Loot, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }
+	MakeSwapMacro = MakeSwapMacro, MakeAbilityMacro = MakeAbilityMacro, ResetButton = resetButton, ResetState = reset, AlertBox = alert.box, LootLines = Loot.Lines, Loot = Loot, GoldText = function() return goldTile.text:GetText(), goldTile.corner:GetText() end }

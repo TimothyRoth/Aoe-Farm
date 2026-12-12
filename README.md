@@ -46,9 +46,9 @@ That is all. Everything else works by itself, and every part has its own switch.
 
 Outside a fight the swap key simply puts on the freshest shield.
 
-**Reset dungeon.** When you walk out of a dungeon, a pulsing green `RESET DUNGEON` button pops up beside the tiles for a minute, and a chat line says so. One click resets, without a question. Right-click to dismiss it. It does not show inside a dungeon, to a ghost, or when you are in a group you do not lead. `/aoe reset` does the same at any time. In move mode the button can be dragged to its own place.
+**Reset dungeon.** When you walk out of a dungeon, a pulsing green `RESET DUNGEON` button pops up in the middle of the screen for a minute, and a chat line says so. One click resets, without a question. Right-click to dismiss it. It does not show inside a dungeon, to a ghost, or when you are in a group you do not lead. `/aoe reset` does the same at any time. The button has a place and a size of its own: in move mode it is dragged by itself, and *... its size* in the settings makes it larger or smaller (50% to 400%, 200% to begin with; a picture of it shows for a few seconds when you change the size).
 
-<img src="screenshots/reset-dungeon.png" width="248" alt="The green Reset dungeon button beside the tiles, with the dungeon runs of the hour under its label">
+<img src="screenshots/reset-dungeon.png" width="248" alt="The green Reset dungeon button, with the dungeon runs of the hour under its label">
 
 **Dungeon runs.** The game lets you start five dungeon runs an hour. AoE Farm counts them: a chat line when you walk in (`3 of 5 dungeon runs this hour`), a line on the Overview, and the same under the label of the `RESET DUNGEON` button. At five it turns red and says when the next run is free. A run is counted when you enter a dungeon that is not the one you just left: another dungeon or another wing, the same one after a reset, or the same one after half an hour outside. Raids do not count. Walking back in without a reset (a corpse run) is the same run. A run stops counting one hour after you left it. The count is kept for the character and is as good as what AoE Farm saw: runs on another character, or before it was installed, are not in it. (Runs are noted even while the addon is switched off, so the number is right when you switch it back on.)
 

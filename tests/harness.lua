@@ -75,6 +75,7 @@ function Widget:CreateAnimation() return NewWidget("Animation", nil, nil) end
 function Widget:SetHeight(h) self.height = h end
 function Widget:SetWidth(w) self.width = w end
 function Widget:SetAlpha(a) self.alpha = a end
+function Widget:SetScale(s) self.scale = s end
 function Widget:GetHeight() return self.height or 0 end
 function Widget:SetSize(w, h) self.width, self.height = w, h end
 function Widget:Show()
@@ -319,7 +320,7 @@ local function Load()
 end
 local function Login(saved, char)
 	saved = saved or {}
-	if saved.v == nil then saved.v = 3 end                             -- settings of the current kind
+	if saved.v == nil then saved.v = 4 end                             -- settings of the current kind
 	if saved.stage == nil then saved.stage = false end                 -- the same
 	if saved.swapPct == nil then saved.swapPct = 3 end                 -- 3 of 100 points
 	if saved.wayV == nil then saved.wayV = 2 end                       -- ways of the current numbering
@@ -1315,6 +1316,44 @@ do  -- AFK is a secret at times (the game's chat lockdown): no error, and the cl
 	eq(s.afk, nil, "until it says otherwise")
 	rawset(_G, "issecretvalue", nil)
 	NoErrors("no error from a secret AFK flag")
+end
+
+do  -- the Reset dungeon button: a place and a size of its own
+	Reset(); Shields()
+	Login({ x = 300, y = -120 })                    -- the tiles dragged somewhere
+	local b = AoEFarm.ResetButton
+	eq(AoEFarmDB.resetSize, 200, "twice its old size to begin with")
+	eq(b.scale, 2, "which the button is given")
+	ok(b.point[2] == UIParent and b.point[4] == 0 and b.point[5] == 0, "it sits in the middle of the screen, wherever the tiles are")
+	AoEFarmDB.bx, AoEFarmDB.by = 100, -60; b.Place()
+	ok(b.point[4] == 50 and b.point[5] == -30, "its place is kept in screen measure, whatever the size")
+	AoEFarmDB.resetSize = 100; b.Place()
+	ok(b.scale == 1 and b.point[4] == 100 and b.point[5] == -60, "so another size leaves it where it is")
+	AoEFarmDB.resetSize = 5000; b.Place()
+	eq(b.scale, 4, "four times is the most")
+	AoEFarmDB.resetSize = 200
+	local state = AoEFarm.ResetState
+	state.Preview()
+	ok(state.preview and state.preview.shown, "a change of size shows what it looks like")
+	eq(state.preview.scale, 2, "at that size")
+	ok(not b.shown, "without the button itself, which would reset on a click")
+	Advance(5)
+	ok(not state.preview.shown, "for a few seconds")
+	state.Preview(); Advance(2); state.Preview(); Advance(3)
+	ok(state.preview.shown, "a second change keeps the picture up")
+	Advance(2)
+	ok(not state.preview.shown, "until that one has had its seconds")
+	Reset(); Shields()
+	Login({ v = 3, x = 10, y = 20, rx = 40, ry = -30 })      -- dragged while it still hung on the tiles
+	local bx, by = AoEFarmDB.bx, AoEFarmDB.by
+	ok(type(bx) == "number" and type(by) == "number" and AoEFarmDB.rx == nil and AoEFarmDB.ry == nil, "a button dragged before keeps a place of its own")
+	Reset(); Shields()
+	Login({ v = 3, x = 10, y = 20, rx = 41, ry = -30 })
+	ok(AoEFarmDB.bx == bx + 1 and AoEFarmDB.by == by, "namely the one it was dragged to")
+	Reset(); Shields()
+	Login({ v = 3, x = 10, y = 20 })
+	ok(AoEFarmDB.bx == nil and AoEFarm.ResetButton.point[4] == 0, "one that was never dragged goes to the middle")
+	NoErrors("no error around the reset button's place and size")
 end
 
 do  -- a newer version: heard from another player's AoE Farm, and said with every login and reload
