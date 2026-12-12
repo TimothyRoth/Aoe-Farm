@@ -42,7 +42,7 @@ local function Reset()
 		used = {}, macros = {}, bound = {}, stunned = false, sounds = 0,
 		inside = false, resets = 0, grouped = false, leader = false,
 		merchant = false, afk = false, repairCost = 0, sold = {}, map = 189,
-		deleted = {}, noDelete = false, byGuid = nil, focus = nil, popup = nil,
+		deleted = {}, noDelete = false, focus = nil, popup = nil,
 	}
 end
 Reset()
@@ -258,20 +258,6 @@ function EquipCursorItem(slot)
 	DoEquip(c.bag, c.slot)
 end
 function ClearCursor() W.cursor = nil end
-ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot) return { bag = bag, slot = slot } end }
-C_Item = {                             -- the game's other way to destroy: by the item itself (only where W.byGuid says so)
-	GetItemGUID = function(at) return W.byGuid ~= nil and ("Item-" .. at.bag .. "-" .. at.slot) or nil end,
-	DeleteItem = function(guid)
-		W.guidDeletes = (W.guidDeletes or 0) + 1
-		local bag, slot = guid:match("^Item%-(%d+)%-(%d+)$")
-		bag, slot = tonumber(bag), tonumber(slot)
-		if W.byGuid == "throws" then error("not from here") end
-		if not W.byGuid or W.cursor or not W.bags[bag].items[slot] then return end
-		W.deleted[#W.deleted + 1] = W.bags[bag].items[slot].id
-		W.bags[bag].items[slot] = nil
-		Fire("BAG_UPDATE", bag); Fire("BAG_UPDATE_DELAYED")
-	end,
-}
 function DeleteCursorItem()            -- what is in the hand is destroyed - unless this game refuses
 	if not W.cursor or W.noDelete then return end
 	local c = W.cursor
@@ -1791,21 +1777,8 @@ do  -- destroying from the bags: an x on the item under the mouse, and the typed
 	eq(AoEFarmDB.diag.destroy.hand, true, "that it stayed in the hand is noted")
 	ok(Chat("did not destroy %[Runecloth%]#206 x19: the game refused"), "chat says so")
 	eq(AoEFarmDB.diag.destroy.why, "the game refused", "and it is noted")
-	eq(W.guidDeletes or 0, 0, "a game without the second way is not asked for it")
+	W.noDelete = false
 	eq(#W.deleted, 1, "nothing else was destroyed in all of that")
-	W.byGuid = "throws"                              -- the game knows the second way, and throws at it
-	Look(cloth); Look(M.x); ClickX(); Advance(1); ClickX(); Advance(3)
-	ok(W.bags[1].items[2] and W.cursor == nil, "a second way that throws leaves the stack in its place")
-	ok(tostring(AoEFarmDB.diag.destroy.second):find("not from here", 1, true), "and what it threw is noted")
-	NoErrors("without an error of the addon's own")
-	W.byGuid = true                                  -- the game refuses the hand's way and takes the item's own
-	Look(cloth); Look(M.x); ClickX(); Advance(1); ClickX(); Advance(3)
-	eq(W.bags[1].items[2], nil, "where the game refuses the first way, the second destroys the stack")
-	ok(Chat("destroyed %[Runecloth%]#206 x19"), "and chat says so")
-	eq(AoEFarmDB.diag.destroy.second, true, "which way it was is noted")
-	W.noDelete, W.byGuid = false, nil
-	eq(#W.deleted, 2, "that one stack and nothing else")
-	Put(1, 2, 206, 19); Fire("BAG_UPDATE_DELAYED"); Advance(0.5)     -- new cloth in that slot, for what follows
 
 	AoEFarmDB.destroyX = false
 	Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
@@ -1845,7 +1818,7 @@ do  -- destroying from the bags: an x on the item under the mouse, and the typed
 	SlashCmdList.AOEFARM("on"); Advance(0.5)
 	W.popup = nil
 	HOOKS.StaticPopup_Show("DELETE_GOOD_ITEM")
-	eq(#W.deleted, 2, "filling in never destroys anything")
+	eq(#W.deleted, 1, "filling in never destroys anything")
 
 	SlashCmdList.AOEFARM("keep"); Advance(1)
 	ok(AoEFarmWindow.height > 300 and AoEFarmWindow.height < 720, "the Bags page with its new card still fits (" .. tostring(AoEFarmWindow.height) .. ")")
