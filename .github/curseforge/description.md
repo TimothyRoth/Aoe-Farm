@@ -20,7 +20,7 @@ Type `/aoe` for the window. Every part has its own switch, and the whole addon h
 - **Reset dungeon.** A green button pops up for a minute when you walk out of a dungeon. One click resets, without a question.
 - **Dungeon runs.** The five runs an hour are counted, with the time until the next one is free.
 - **One warning line**, only when something needs you: `SWAP SHIELD`, `LAST SHIELD - REPAIR`, `WEAPON NEARLY BROKEN`, `NOT ATTACKING`, `BAGS NEARLY FULL`, `BAGS FULL`.
-- **Bag marks.** The cheapest stacks carry their vendor value, so you know what to throw away when the bags are full; items a vendor pays nothing for carry a `0`. Look and colour are yours to choose. A keep list leaves out what you collect.
+- **Bag marks.** The cheapest stacks carry their vendor value in a frame, so you know what to throw away when the bags are full; everything else that sells carries its price as a plain number; items a vendor pays nothing for carry a `0`. Look and colour are yours to choose. A keep list leaves out what you collect.
 - **Destroying from the bags.** Point at an item and a small x shows: click it, it asks and says what a vendor would pay, click again and the stack is gone - no dragging, no typing. The cheapest stacks can go straight from the window. And when the game's own question wants `DELETE` typed, the word is filled in for you.
 - **At the merchant.** Selling junk with one click, or by itself if you switch that on - grey items, or up to the quality you choose. Repairing by itself, if you switch that on.
 - **Your last sessions** side by side: how long, what they brought, gold per hour.

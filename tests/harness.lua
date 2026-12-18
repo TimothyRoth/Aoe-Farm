@@ -109,6 +109,7 @@ function Widget:SetID(id) self.id = id end
 function Widget:GetID() return self.id end
 function Widget:IsObjectType(t) return self.kind == t end
 function Widget:SetText(t) self.text = t end
+function Widget:SetTextColor(r, g, b) self.color = { r, g, b } end
 function Widget:GetText() return self.text end
 function Widget:GetStringHeight() return 200 end
 function Widget:GetStringWidth() return #(self.text or "") * (W.wide or 5) end   -- a font of W.wide units per letter
@@ -664,12 +665,13 @@ eq(A.Money(123456), "12|cffffd700g|r 34|cffc7c7cfs|r", "money text")
 
 -- bag marks on the bag addon's buttons
 Reset(); Shields(); Put(0, 3, 200, 3); Put(1, 2, 206, 20); Put(0, 4, 207, 1); Put(0, 5, 203, 1)
+Put(0, 6, 201, 1); Put(1, 4, 202, 5); Put(1, 5, 206, 30); Put(1, 6, 205, 1, { bound = true }); Put(0, 7, 102, 1)
 EUI_MainBagFrame = nil
 Login()
 local bagFrame = NewWidget("Frame", "EUI_MainBagFrame", UIParent)
 local bagChild = NewWidget("Frame", nil, NewWidget("ScrollFrame", nil, bagFrame))   -- nested as in EllesmereUIBags
 local buttons = {}
-for _, at in ipairs({ { 0, 3 }, { 1, 2 }, { 0, 1 }, { 0, 4 }, { 0, 5 } }) do
+for _, at in ipairs({ { 0, 3 }, { 1, 2 }, { 0, 1 }, { 0, 4 }, { 0, 5 }, { 1, 4 }, { 1, 5 }, { 1, 6 }, { 0, 7 }, { 0, 6 } }) do
 	local holder = NewWidget("Frame", nil, bagChild); holder.id = at[1]
 	local b = NewWidget("ItemButton", nil, holder); b.id = at[2]
 	buttons[#buttons + 1] = b
@@ -686,6 +688,34 @@ ok(Mark(buttons[4]) and Mark(buttons[4]).shown, "what a vendor pays nothing for 
 eq(Mark(buttons[4]).label.text, "0", "with a 0")
 eq(Mark(buttons[4]).style, "glow", "and a glow")
 ok(not Mark(buttons[5]), "a quest item is left alone")
+-- everything else a vendor pays for carries its price as a plain number
+local function Rgb(b) local c = Mark(b).label.color; return c and string.format("%.2f %.2f %.2f", c[1], c[2], c[3]) end
+ok(Mark(buttons[6]) and Mark(buttons[6]).shown, "a potion is not among the cheapest, but it sells: it carries its price")
+eq(Mark(buttons[6]).label.text, "25c", "the vendor value of the stack")
+eq(Mark(buttons[6]).style, "text", "as a plain number, no frame and no glow")
+eq(Rgb(buttons[6]), "0.93 0.65 0.37", "copper in the colour of copper")
+eq(Mark(buttons[7]).label.text, "1g", "a stack beyond the cheapest ones carries its price as well")
+eq(Mark(buttons[7]).style, "text", "plain")
+eq(Rgb(buttons[7]), "1.00 0.84 0.00", "gold in the colour of gold")
+eq(Mark(buttons[8]) and Mark(buttons[8]).label.text, "40c", "bound gear sells too")
+eq(Mark(buttons[9]) and Mark(buttons[9]).label.text, "2g", "and a shield that is loot")
+ok(not Mark(buttons[3]), "a spare shield still carries nothing")
+eq(Mark(buttons[10]).style, "frame", "a cheapest stack keeps its frame")
+eq(Mark(buttons[2]).style, "frame", "all three of them")
+AoEFarmDB.allColor = "white"
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+eq(Rgb(buttons[7]), "1.00 1.00 1.00", "the colour of the plain prices can be chosen")
+eq(Rgb(buttons[1]), "1.00 0.15 0.10", "that of the cheapest is its own")
+AoEFarmDB.allColor = "coin"
+AoEFarm.Loot.Keep(202, true); Advance(0.5)
+ok(not Mark(buttons[6]).shown, "what is on the keep list carries no price")
+AoEFarm.Loot.Keep(202, false); Advance(0.5)
+ok(Mark(buttons[6]).shown, "taken off the list it does again")
+AoEFarmDB.markAll = false
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+ok(not Mark(buttons[6]).shown and not Mark(buttons[7]).shown, "the plain prices have their own switch")
+ok(Mark(buttons[1]).shown and Mark(buttons[4]).shown, "the cheapest and the 0 marks stay")
+AoEFarmDB.markAll = true
 AoEFarmDB.cheapStyle, AoEFarmDB.zeroStyle = "pulse", "frame"
 Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
 eq(Mark(buttons[1]).style, "pulse", "the look of the cheapest can be chosen")
@@ -696,8 +726,14 @@ ok(not Mark(buttons[4]).shown, "the 0 marks have their own switch")
 ok(Mark(buttons[1]).shown, "the cheapest stay")
 AoEFarmDB.markZero, AoEFarmDB.markCheap = true, false
 Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
-ok(Mark(buttons[4]).shown and not Mark(buttons[1]).shown, "and the other way round")
-AoEFarmDB.markCheap = true
+ok(Mark(buttons[4]).shown and Mark(buttons[1]).shown and Mark(buttons[1]).style == "text", "and the other way round: the cheapest stack carries a plain price like the rest")
+AoEFarmDB.markAll = false
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+ok(Mark(buttons[4]).shown and not Mark(buttons[1]).shown, "and nothing with the plain prices off as well")
+AoEFarmDB.markAll, AoEFarmDB.markZero = true, false
+Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
+ok(Mark(buttons[6]).shown and not Mark(buttons[4]).shown, "the plain prices alone work too")
+AoEFarmDB.markCheap, AoEFarmDB.markZero = true, true
 Fire("BAG_UPDATE_DELAYED"); Advance(0.5)
 SlashCmdList.AOEFARM("off"); Advance(0.5)
 ok(not Mark(buttons[1]).shown, "off: marks are gone")
@@ -2075,7 +2111,7 @@ do  -- the merchant: what counts as junk, and repairing
 	for _, id in ipairs({ 200, 201, 204, 206, 209, 210 }) do A.Loot.Keep(id, true) end
 	SlashCmdList.AOEFARM("keep"); Advance(1)
 	ok(AoEFarmWindow.keepRows[4].shown and AoEFarmWindow.keepNote.text:find("Mouse wheel"), "a long keep list shows four entries and scrolls")
-	ok(AoEFarmWindow.height < 730, "so the Bags page at its tallest fits a small screen, 768 high (" .. tostring(AoEFarmWindow.height) .. ")")
+	ok(AoEFarmWindow.height < 745, "so the Bags page at its tallest fits a small screen, 768 high (" .. tostring(AoEFarmWindow.height) .. ")")
 	ok(AoEFarmWindow.junkNote.text:find("Never sold"), "and says what is never sold")
 	SlashCmdList.AOEFARM("")
 	NoErrors("no error at the merchant")

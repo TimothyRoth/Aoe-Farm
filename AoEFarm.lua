@@ -11,9 +11,10 @@ What it does:
     repair bills taken off, and a clock that can stand while AFK.
   * Dungeon runs: how many of the five an hour are used, and what each run brought.
   * One warning line: swap or repair the shield, weapon nearly broken, bags full, not attacking.
-  * Bag marks: the cheapest stacks in the bags carry their vendor value, what a vendor pays
-    nothing for carries a 0. A keep list takes items out of that; grey items can be sold at
-    a merchant by themselves.
+  * Bag marks: the cheapest stacks in the bags carry their vendor value in a frame, everything
+    else a vendor pays for carries it as a plain number, what a vendor pays nothing for
+    carries a 0. A keep list takes items out of that; grey items can be sold at a merchant
+    by themselves.
   * A Reset dungeon button for a minute after leaving a dungeon.
 
 /aoe opens the window with the session numbers and the settings.
@@ -21,7 +22,7 @@ README.md describes all of it.
 ]]
 
 local ADDON = ...
-local VERSION = "1.2.12"
+local VERSION = "1.2.13"
 
 local OFFHAND, MAINHAND = 17, 16
 local LAST_BAG = 5            -- bags 0-4 and WoW Forever's fifth bag slot; an empty index is skipped
@@ -57,6 +58,8 @@ local DEFAULTS = {
 	markZero = true,        -- mark what a vendor pays nothing for
 	zeroStyle = "glow",
 	zeroColor = "blue",
+	markAll = true,         -- the vendor value on every other stack a vendor pays for, as a plain number
+	allColor = "coin",      -- ... in the colour of its coin (gold, silver, copper), or one colour
 	destroyX = true,        -- an x on the bag item under the mouse: a click asks, a second one destroys the stack
 	fillDelete = true,      -- fill in the word the game wants typed before a rare item is destroyed
 	xCorner = "TOPRIGHT",   -- the corner of the bag button the x sits in
@@ -100,6 +103,7 @@ local S = {                   -- what the last scan found
 	spares = {},              -- shields in the bags, freshest first: bag, slot, id, link, cur, max
 	cheap = {},               -- cheapest stacks: bag, slot, link, count, value
 	zero = {},                -- stacks a vendor pays nothing for: bag, slot
+	priced = {},              -- every stack a vendor pays for: bag, slot, value
 	free = 0,                 -- free slots in ordinary bags
 	freeSlots = {},           -- ... and where they are: bag, slot, in bag order
 	inert = {},               -- a few stacks a "use" does nothing with (cloth, junk): bag, slot
@@ -243,7 +247,7 @@ function Loot.Sells(info, classID)  -- is that stack of a kind selling takes alo
 end
 
 local function ScanBags()
-	local spares, cheap, freeSlots, zero, counts, inert, junk = {}, {}, {}, {}, {}, {}, {}
+	local spares, cheap, freeSlots, zero, counts, inert, junk, priced = {}, {}, {}, {}, {}, {}, {}, {}
 	local keep = db.keep or {}          -- item ids the player keeps: never marked, never sold
 	local free, value, complete = 0, 0, true
 	local spellOf = (C_Item and C_Item.GetItemSpell) or GetItemSpell
@@ -295,6 +299,11 @@ local function ScanBags()
 								zero[#zero + 1] = { bag = bag, slot = slot }
 							end
 						end
+						-- what carries its price: whatever a vendor pays for, but for the keep list
+						-- and the player's own (bound) shields
+						if stack > 0 and not keep[id] and not (loc == "INVTYPE_SHIELD" and info.isBound) then
+							priced[#priced + 1] = { bag = bag, slot = slot, value = stack }
+						end
 						-- what selling sells: grey and worth something, and up to the quality the
 						-- player chose what is no food, potion, bag, reagent, quest item or key -
 						-- never a bound item, never what is on the keep list
@@ -324,7 +333,7 @@ local function ScanBags()
 	end
 	S.fresh = fresh
 	S.spares, S.cheap, S.zero, S.free, S.freeSlots, S.bagValue, S.bagCount = spares, cheap, zero, free, freeSlots, value, counts
-	S.inert, S.junk = inert, junk
+	S.inert, S.junk, S.priced = inert, junk, priced
 	return complete
 end
 
@@ -1890,7 +1899,8 @@ end
 -- ---------------------------------------------------------------------------------------------
 -- Bag marks: the cheapest stacks carry their vendor value, in a colour by rank; what a vendor
 -- pays nothing for carries a 0. Look and colour of both can be chosen, so they do not clash
--- with the marks of other addons.
+-- with the marks of other addons. Every other stack a vendor pays for carries its value as a
+-- plain number, without frame or glow, in the colour of its coin or in one colour.
 -- ---------------------------------------------------------------------------------------------
 
 local marks = setmetatable({}, { __mode = "k" })   -- item button -> our overlay (nothing is written onto the button)
@@ -1900,6 +1910,9 @@ local MARK = {
 		red = { 1, 0.15, 0.1 }, orange = { 1, 0.5, 0.05 }, yellow = { 1, 0.85, 0.1 }, green = { 0.3, 1, 0.3 },
 		blue = { 0.35, 0.75, 1 }, purple = { 0.75, 0.4, 1 }, white = { 1, 1, 1 },
 	},
+	coins = { { 10000, 1, 0.84, 0 }, { 100, 0.78, 0.78, 0.81 }, { 0, 0.93, 0.65, 0.37 } },   -- gold, silver, copper as in the money texts
+	allColors = { { "coin", "By coin" }, { "white", "White" }, { "yellow", "Yellow" }, { "green", "Green" }, { "blue", "Blue" },
+		{ "purple", "Purple" }, { "orange", "Orange" }, { "red", "Red" } },
 	graded = { "red", "orange", "yellow" },
 	styles = { { "frame", "Frame" }, { "glow", "Glow" }, { "pulse", "Pulsing glow" } },
 	cheapColors = { { "graded", "Red to yellow" }, { "red", "Red" }, { "orange", "Orange" }, { "yellow", "Yellow" },
@@ -1907,9 +1920,14 @@ local MARK = {
 	zeroColors = { { "blue", "Blue" }, { "purple", "Purple" }, { "white", "White" }, { "green", "Green" },
 		{ "yellow", "Yellow" }, { "orange", "Orange" }, { "red", "Red" } },
 }
-function MARK.Color(key, rank)
+function MARK.Color(key, rank, value)
 	if key == "graded" then key = MARK.graded[min(rank or 1, #MARK.graded)] end
-	local c = MARK.colors[key] or MARK.colors.red
+	if key == "coin" then
+		for _, c in ipairs(MARK.coins) do
+			if (value or 0) >= c[1] then return c[2], c[3], c[4] end
+		end
+	end
+	local c = MARK.colors[key] or (value and MARK.colors.white) or MARK.colors.red
 	return c[1], c[2], c[3]
 end
 function MARK.Short(copper)         -- "39c", "45s", "3g": short enough for a bag button
@@ -1947,12 +1965,13 @@ local function GetMark(button)
 	m.label = Text(m, 11)
 	m.label:SetPoint("TOPLEFT", 2, -2)
 	m.Set = function(style, r, g, b, text)
-		local framed = style ~= "glow" and style ~= "pulse"
+		local plain = style == "text"       -- the number alone
+		local framed = not plain and style ~= "glow" and style ~= "pulse"
 		for _, t in ipairs(edges) do
 			t:SetColorTexture(r, g, b, 1)
 			t:SetShown(framed)
 		end
-		glow:SetShown(not framed)
+		glow:SetShown(not framed and not plain)
 		glow:SetVertexColor(r, g, b)
 		local w = button:GetWidth()
 		w = (type(w) == "number" and w > 0) and w or 37
@@ -1985,7 +2004,7 @@ local function WalkButtons(frame, depth, fn, deep)
 	end
 end
 
-local markAt = {}              -- bag*1000+slot -> a cheap stack (with its rank), or 0 for "worth nothing"
+local markAt = {}              -- bag*1000+slot -> a cheap stack (with its rank), a priced one (without), or 0 for "worth nothing"
 local function MarkButton(button)
 	if not button:IsVisible() then return end
 	local bag, slot = MARK.Slot(button)
@@ -1995,10 +2014,15 @@ local function MarkButton(button)
 		local r, g, b = MARK.Color(db.zeroColor)
 		m.Set(db.zeroStyle, r, g, b, "0")
 		m:Show()
-	elseif what then
+	elseif what and what.rank then
 		local m = GetMark(button)
 		local r, g, b = MARK.Color(db.cheapColor, what.rank)
 		m.Set(db.cheapStyle, r, g, b, MARK.Short(what.value))
+		m:Show()
+	elseif what then
+		local m = GetMark(button)
+		local r, g, b = MARK.Color(db.allColor, nil, what.value)
+		m.Set("text", r, g, b, MARK.Short(what.value))
 		m:Show()
 	end
 end
@@ -2006,8 +2030,11 @@ end
 MarkBags = function()
 	MARK.Watch()
 	for _, m in pairs(marks) do m:Hide() end
-	if not (db and db.enabled and (db.markCheap or db.markZero)) then return end
+	if not (db and db.enabled and (db.markCheap or db.markZero or db.markAll)) then return end
 	for k in pairs(markAt) do markAt[k] = nil end
+	if db.markAll then             -- first, so that a cheapest stack keeps its own mark
+		for _, item in ipairs(S.priced) do markAt[item.bag * 1000 + item.slot] = item end
+	end
 	if db.markZero then
 		for _, item in ipairs(S.zero) do markAt[item.bag * 1000 + item.slot] = 0 end
 	end
@@ -3377,7 +3404,7 @@ local function BuildWindow()
 	-- the page for the bags: the marks, the keep list, the junk
 	local bags = Card(bagsPage, "BAG MARKS")
 	bags:SetPoint("TOPLEFT", 0, 0)
-	Rows(bags, 5)
+	Rows(bags, 6)
 	At(Toggle(bags, "Mark the cheapest stacks with their vendor value", "markCheap", MarkSoon, INNER - 20), bags, L, 1)
 	At(Stepper(bags, "How many stacks to mark and to list", "markCount", 1, MAX_CHEAP_ROWS, Rescan, INNER - 20), bags, L, 2)
 	At(Choice(bags, "Look", "cheapStyle", MARK.styles, MarkSoon, COL_W), bags, L, 3).needs = "markCheap"
@@ -3385,6 +3412,8 @@ local function BuildWindow()
 	At(Toggle(bags, "Mark what has no vendor price with a 0", "markZero", MarkSoon, INNER - 20), bags, L, 4)
 	At(Choice(bags, "Look", "zeroStyle", MARK.styles, MarkSoon, COL_W), bags, L, 5).needs = "markZero"
 	At(Choice(bags, "Colour", "zeroColor", MARK.zeroColors, MarkSoon, COL_W), bags, R, 5).needs = "markZero"
+	At(Toggle(bags, "Price on all that sells", "markAll", MarkSoon, COL_W + 12), bags, L, 6)   -- a little wider: room for a wide font
+	At(Choice(bags, "Colour", "allColor", MARK.allColors, MarkSoon, COL_W), bags, R, 6).needs = "markAll"
 
 	local toss = Card(bagsPage, "DESTROYING ITEMS")
 	toss:SetPoint("TOPLEFT", bags, "BOTTOMLEFT", 0, -8)
